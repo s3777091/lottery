@@ -7,7 +7,6 @@ import type { DrawPlan, EffectId, ShowState, VideoQuality, Winner } from '@/lib/
 import { EFFECT_IDS, SINGLE_DRAW_CHOICES, plannedEffect, plannedWinnerCount } from '@/lib/types';
 import { loadWinnerCardAssets } from '@/engine/winner-card';
 import { loadCanvasFonts } from '@/engine/fonts';
-import { ASSET_V, clipUrl, fetchClip } from '@/lib/clips';
 
 type Phase = 'idle' | 'loading' | 'playing' | 'result';
 type Pick = EffectId | 'random' | null;
@@ -21,7 +20,9 @@ type OverlayApi = {
   onReveal?: () => void;
 };
 
-const wait = (ms: number) => new Promise<void>((r) => window.setTimeout(r, ms));
+// Part of every /videos and /effects URL, which production serves as immutable: bump it whenever a clip,
+// idle loop, poster or tracking file is re-rendered, or projectors keep playing the cached copy.
+const ASSET_V = '13';
 
 export default function LotteryPage() {
   const stageRef = useRef<HTMLDivElement>(null);
@@ -143,44 +144,6 @@ export default function LotteryPage() {
   const nextConcrete = phase === 'idle' && nextPlan && nextPlan.effect !== 'random' ? nextPlan.effect : null;
   useEffect(() => { if (nextConcrete) setActive(nextConcrete); }, [nextConcrete]);
 
-  /* ---------- whole clips, played from disk or memory ---------- */
-  // A clip streamed while it plays stalls whenever the venue network dips below its bitrate (~20 Mbps),
-  // and the show stutters. Each clip is played whole: from the effects package stored on this machine
-  // (Admin > Cài đặt), else downloaded in full first (40-60 MB).
-  const [clipUrls, setClipUrls] = useState<Record<string, string>>({});
-  const clipLoads = useRef<Record<string, Promise<string>>>({});
-  // the source the running clip started with: a download that lands mid-show must not reload it
-  const playingSrc = useRef<string | null>(null);
-  const loadFile = useCallback((file: string) => {
-    if (!clipLoads.current[file]) {
-      clipLoads.current[file] = fetchClip(file)
-        .then((b) => { const url = URL.createObjectURL(b); setClipUrls((m) => ({ ...m, [file]: url })); return url; })
-        .catch((error) => { delete clipLoads.current[file]; throw error; });
-    }
-    return clipLoads.current[file];
-  }, []);
-  const loadClip = useCallback((id: EffectId) => loadFile(`${id}-${videoQuality}.mp4`), [loadFile, videoQuality]);
-  // while idle, fetch the next draw's clip and idle loop; a random draw may pick any, so then all of them
-  useEffect(() => {
-    if (phase !== 'idle') return;
-    let stopped = false;
-    (async () => {
-      const order = nextConcrete ? [nextConcrete] : EFFECT_IDS;
-      for (const id of order) {
-        if (stopped) return;
-        await loadClip(id).catch(() => {});
-        await loadFile(`${id}-${videoQuality}-idle.mp4`).catch(() => {});
-      }
-    })();
-    return () => { stopped = true; };
-  }, [phase, nextConcrete, loadClip, loadFile, videoQuality]);
-  // the idle loop keeps its source while it plays after a draw
-  const idleSrc = useRef('');
-  if (phase !== 'result' || !idleSrc.current) {
-    const file = `${active}-${videoQuality}-idle.mp4`;
-    idleSrc.current = clipUrls[file] || clipUrl(file);
-  }
-
   const spin = useCallback(async () => {
     if (phaseRef.current !== 'idle') return;
     setPhase('loading');
@@ -211,12 +174,6 @@ export default function LotteryPage() {
       }
       await loadCanvasFonts();
       if (p.winners.length === 1) await loadWinnerCardAssets();
-      // play from memory: wait for the whole clip (if it does not arrive in time, stream it as before)
-      const url = await Promise.race([loadClip(p.effect).catch(() => null), wait(30000).then(() => null)]);
-      if (url) {
-        for (let i = 0; i < 120 && video.src !== url; i++) await wait(16);
-        if (video.readyState < 3) await Promise.race([new Promise((r) => video.addEventListener('canplay', r, { once: true })), wait(3000)]);
-      }
       engine.setup(data, p, show?.settings.title || '', Boolean(show?.settings.hideWinnerName));
       engine.attach(video);
       engine.onReveal = p.winners.length === 1 ? reveal : undefined;
@@ -229,12 +186,11 @@ export default function LotteryPage() {
         setMuted(true);
         await video.play();
       }
-      playingSrc.current = video.src;
       setPhase('playing');
     } catch {
       revealWithoutEffect();
     }
-  }, [show, muted, refresh, reveal, revealWithoutEffect, loadClip]);
+  }, [show, muted, refresh, reveal, revealWithoutEffect]);
 
   const next = useCallback(() => {
     if (absentPending.current) return;
@@ -245,7 +201,6 @@ export default function LotteryPage() {
     idleVideoRef.current?.pause();
     setIdleLoopPlaying(false);
     overlay.current?.clear();
-    playingSrc.current = null;
     setPlan(null);
     setRevealed(false);
     setEffectFailed(false);
@@ -344,7 +299,7 @@ export default function LotteryPage() {
             key={id}
             ref={(el) => { videoRefs.current[id] = el; }}
             className={`fx-video${active === id && (phase === 'playing' || phase === 'result') ? ' on' : ''}`}
-            src={(active === id && (phase === 'playing' || phase === 'result') && playingSrc.current) || clipUrls[`${id}-${videoQuality}.mp4`] || clipUrl(`${id}-${videoQuality}.mp4`)}
+            src={`/videos/${id}-${videoQuality}.mp4?v=${ASSET_V}`}
             preload={active === id ? 'auto' : 'metadata'}
             playsInline
             onError={() => {
@@ -364,7 +319,7 @@ export default function LotteryPage() {
         <video
           ref={idleVideoRef}
           className={`fx-video idle-loop${idleLoopPlaying && phase !== 'idle' ? ' on' : ''}`}
-          src={idleSrc.current}
+          src={`/videos/${active}-${videoQuality}-idle.mp4?v=${ASSET_V}`}
           preload="auto"
           playsInline
           muted

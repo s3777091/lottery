@@ -6,7 +6,6 @@ import { DesktopIcon, ExitIcon, EyeClosedIcon, EyeOpenIcon, PlusIcon, ResetIcon,
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { EffectId, EffectMode, EffectPlanEntry, ListMode, Settings, Person, State } from '@/lib/types';
 import { LIST_LABEL, LIST_MODES, EFFECT_LABEL, SINGLE_DRAW_CHOICES, TIERS, isWinnerCount, plannedEffect, plannedWinnerCount } from '@/lib/types';
-import { clearPackage, clipFiles, downloadPackage, packageStatus, type PackageStatus } from '@/lib/clips';
 import { guessNameColumn, guessEnglishNameColumn, guessDepartmentColumn, parseFile, type Table } from '@/lib/parse';
 
 type Tab = 'people' | 'prizes' | 'results' | 'show';
@@ -350,7 +349,6 @@ function ShowTab({ state, onChange, say }: { state: State; onChange: (s: State) 
           </table>
           <button className="btn ghost small" onClick={() => setSettings({ ...settings, departmentWeights: {} })}>Cân bằng giữa các đội</button>
         </fieldset>
-        <EffectPackage quality={settings.videoQuality || '2k'} />
         <label className="field"><span>Tiêu đề</span><input value={settings.title} onChange={(e) => setSettings({ ...settings, title: e.target.value })} /></label>
         <label className="field"><span>Dòng phụ</span><input value={settings.subtitle} onChange={(e) => setSettings({ ...settings, subtitle: e.target.value })} /></label>
         <label className="field"><span>Hiệu ứng mặc định (dùng cho lượt không chọn riêng)</span>
@@ -382,48 +380,6 @@ function ShowTab({ state, onChange, say }: { state: State; onChange: (s: State) 
         </div>
       </div>
     </section>
-  );
-}
-
-/* ---------------- Effects package on this machine ---------------- */
-const MB = (b: number) => `${Math.round(b / 1048576).toLocaleString('vi-VN')} MB`;
-
-// Downloads every effect clip once into this browser, so the show plays them from disk instead of
-// streaming them over the venue network (which stutters whenever the network dips).
-function EffectPackage({ quality }: { quality: Settings['videoQuality'] }) {
-  const [status, setStatus] = useState<PackageStatus | null>(null);
-  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
-  const [error, setError] = useState('');
-  const refresh = useCallback(() => { packageStatus(quality).then(setStatus).catch(() => setStatus(null)); }, [quality]);
-  useEffect(() => { refresh(); }, [refresh]);
-  const ready = status && status.stored === status.total;
-  const download = async () => {
-    setError('');
-    setProgress({ done: 0, total: 0 });
-    try {
-      await downloadPackage(quality, (done, total) => setProgress({ done, total }));
-    } catch (e) {
-      setError((e as Error).message || 'Tải không xong, thử lại.');
-    } finally {
-      setProgress(null);
-      refresh();
-    }
-  };
-  return (
-    <fieldset className="department-settings effect-package">
-      <legend>Gói hiệu ứng trên máy này</legend>
-      <p className="muted small">Tải trước toàn bộ video hiệu ứng ({clipFiles(quality).length} file, khoảng 300 MB) về trình duyệt của máy trình chiếu. Khi quay, video chạy thẳng từ máy nên không bị giật vì mạng. Mỗi máy trình chiếu tải một lần; tải lại trang vẫn giữ.</p>
-      <p className="small">{status ? (ready ? `Đã tải đủ ${status.total}/${status.total} file (${MB(status.bytes)}).` : `Đã có ${status.stored}/${status.total} file.`) : 'Đang kiểm tra...'}</p>
-      {progress && <div className="pkg-bar" role="progressbar" aria-valuenow={progress.total ? Math.round((progress.done / progress.total) * 100) : 0}>
-        <i style={{ width: `${progress.total ? (progress.done / progress.total) * 100 : 0}%` }} />
-        <span>{progress.total ? `${MB(progress.done)} / ${MB(progress.total)}` : 'Đang chuẩn bị...'}</span>
-      </div>}
-      {error && <p className="warn small">{error}</p>}
-      <div className="row">
-        <button type="button" className="btn gold small" disabled={Boolean(progress) || Boolean(ready)} onClick={download}>{ready ? 'Đã tải đủ' : status?.stored ? 'Tải phần còn thiếu' : 'Tải gói hiệu ứng'}</button>
-        {Boolean(status?.stored) && !progress && <button type="button" className="btn ghost small" onClick={async () => { await clearPackage(); refresh(); }}>Xoá gói trên máy này</button>}
-      </div>
-    </fieldset>
   );
 }
 

@@ -281,9 +281,6 @@ input:focus, select:focus { border-color: var(--gold); }
 .prize-details textarea::placeholder { color: #aaa6af; }
 .department-settings { min-width: 0; margin: 16px 0 24px; padding: 16px; border: 1px solid var(--line); border-radius: 12px; }
 .department-settings legend { color: var(--gold-hi); padding: 0 6px; }
-.pkg-bar { position: relative; height: 22px; margin: 8px 0 12px; border: 1px solid var(--line); border-radius: 11px; overflow: hidden; }
-.pkg-bar i { position: absolute; inset: 0 auto 0 0; background: var(--gold-hi); opacity: 0.35; transition: width 0.2s; }
-.pkg-bar span { position: relative; display: block; text-align: center; font-size: 12px; line-height: 20px; }
 
 .department-percent { display: flex; align-items: center; gap: 8px; max-width: 140px; }
 .department-percent input:disabled { opacity: .5; cursor: not-allowed; }
