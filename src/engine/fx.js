@@ -56,6 +56,127 @@ class Particle {
   }
 }
 
+// Draws many glow sprites in one WebGL call, then adds the result onto a 2D canvas. Every sprite is
+// summed into the buffer exactly as 'lighter' sums it (premultiplied colour times alpha), so the picture
+// matches drawing the sprites one by one. create() returns null where WebGL 2 is not available.
+class SpriteBatch {
+  static create() {
+    try { return new SpriteBatch(); } catch { return null; }
+  }
+  constructor() {
+    const cv = document.createElement('canvas');
+    const gl = cv.getContext('webgl2', { alpha: true, premultipliedAlpha: true, antialias: false, depth: false, stencil: false });
+    if (!gl) throw new Error('no webgl2');
+    this.cv = cv; this.gl = gl; this.lost = false;
+    cv.addEventListener('webglcontextlost', () => { this.lost = true; });
+    const sh = (type, src) => {
+      const o = gl.createShader(type);
+      gl.shaderSource(o, src);
+      gl.compileShader(o);
+      if (!gl.getShaderParameter(o, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(o));
+      return o;
+    };
+    const prog = gl.createProgram();
+    gl.attachShader(prog, sh(gl.VERTEX_SHADER, `#version 300 es
+      layout(location=0) in vec2 corner;
+      layout(location=1) in vec4 inst; // centre x, y, size, alpha (canvas units)
+      layout(location=2) in float cell;
+      uniform vec4 xf; uniform vec2 res; uniform float cells;
+      out vec2 uv; out float al;
+      void main() {
+        vec2 p = (inst.xy + corner * inst.z) * xf.xy + xf.zw;
+        gl_Position = vec4(p.x / res.x * 2.0 - 1.0, 1.0 - p.y / res.y * 2.0, 0.0, 1.0);
+        uv = vec2((cell + corner.x + 0.5) / cells, corner.y + 0.5);
+        al = inst.w;
+      }`));
+    gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, `#version 300 es
+      precision mediump float;
+      uniform sampler2D tex; in vec2 uv; in float al; out vec4 o;
+      void main() { o = texture(tex, uv) * al; }`));
+    gl.linkProgram(prog);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+    this.prog = prog;
+    this.u = { xf: gl.getUniformLocation(prog, 'xf'), res: gl.getUniformLocation(prog, 'res'), cells: gl.getUniformLocation(prog, 'cells') };
+    // every sprite side by side in one texture, each in a 64px cell
+    const spr = sprites(), keys = Object.keys(spr), C = 64;
+    this.cell = {};
+    const atlas = L.canvas(C * keys.length, C), ax = atlas.getContext('2d');
+    keys.forEach((k, i) => { ax.drawImage(spr[k], i * C, 0, C, C); this.cell[k] = i; });
+    this.cells = keys.length;
+    gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, atlas);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    this.vao = gl.createVertexArray();
+    gl.bindVertexArray(this.vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-0.5, -0.5, 0.5, -0.5, -0.5, 0.5, 0.5, 0.5]), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 8, 0);
+    this.buf = gl.createBuffer();
+    this.data = null;
+    this.grow(16384);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE);
+    this.n = 0; this.ctx = null;
+    // made once, so the call per sprite does not allocate
+    this.put = (k, x, y, w, a) => {
+      if (this.n >= this.cap) this.grow(this.cap * 2);
+      const d = this.data, j = this.n++ * 5;
+      d[j] = x; d[j + 1] = y; d[j + 2] = w; d[j + 3] = a; d[j + 4] = this.cell[k] || 0;
+    };
+  }
+  grow(cap) {
+    const gl = this.gl, old = this.data;
+    this.data = new Float32Array(cap * 5);
+    if (old) this.data.set(old);
+    this.cap = cap;
+    gl.bindVertexArray(this.vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.buf);
+    gl.bufferData(gl.ARRAY_BUFFER, this.data.byteLength, gl.STREAM_DRAW);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 20, 0);
+    gl.vertexAttribDivisor(1, 1);
+    gl.enableVertexAttribArray(2);
+    gl.vertexAttribPointer(2, 1, gl.FLOAT, false, 20, 16);
+    gl.vertexAttribDivisor(2, 1);
+  }
+  // start a frame for this 2D context; returns put(spriteKey, centreX, centreY, size, alpha)
+  begin(ctx) {
+    this.ctx = ctx;
+    this.n = 0;
+    return this.put;
+  }
+  // draw everything put since begin() and add it onto the 2D canvas
+  end() {
+    const ctx = this.ctx, gl = this.gl, cv = this.cv;
+    if (!this.n) return;
+    const W = ctx.canvas.width, H = ctx.canvas.height;
+    if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
+    const m = ctx.getTransform();
+    gl.viewport(0, 0, W, H);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.useProgram(this.prog);
+    gl.uniform4f(this.u.xf, m.a, m.d, m.e, m.f);
+    gl.uniform2f(this.u.res, W, H);
+    gl.uniform1f(this.u.cells, this.cells);
+    gl.bindVertexArray(this.vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.buf);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.data, 0, this.n * 5);
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.n);
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.drawImage(cv, 0, 0);
+    ctx.restore();
+  }
+}
+
 export class FX {
   constructor() {
     this.ps = [];
@@ -249,6 +370,15 @@ export class FX {
     const spr = SPR, t = this.t, ps = this.ps;
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
+    // thousands of stars a frame, and each canvas drawImage costs a couple of microseconds: they go
+    // through one WebGL draw call where the browser allows it, and are added onto the canvas in one go
+    if (this.gl === undefined) this.gl = SpriteBatch.create();
+    if (this.gl && this.gl.lost) this.gl = null;
+    const gl = this.gl;
+    const put = gl ? gl.begin(ctx) : (k, x, y, w, a) => {
+      ctx.globalAlpha = a;
+      ctx.drawImage(spr[k], x - w / 2, y - w / 2, w, w);
+    };
     for (let i = 0; i < ps.length; i++) {
       const p = ps[i];
       if (p.age < p.delay) continue;
@@ -281,25 +411,19 @@ export class FX {
         if (Math.abs(h[o * 2] - x) + Math.abs(h[o * 2 + 1] - y) > s * 0.6) {
           // every other point, newest first (index n-1 is the star itself)
           for (let j = n - 3; j >= 0; j -= 2) {
-            const q = ((o + j) % tr) * 2, k = (j + 1) / n, ts = s * (0.35 + 0.45 * k);
-            ctx.globalAlpha = a * k * k * 0.55;
-            ctx.drawImage(spr[ember > 0.5 ? 'amber' : c], h[q] - ts / 2, h[q + 1] - ts / 2, ts, ts);
+            const q = ((o + j) % tr) * 2, k = (j + 1) / n;
+            put(ember > 0.5 ? 'amber' : c, h[q], h[q + 1], s * (0.35 + 0.45 * k), a * k * k * 0.55);
           }
         }
       }
       if (ember > 0) {
-        if (ember < 1) {
-          ctx.globalAlpha = a * (1 - ember);
-          ctx.drawImage(spr[c], x - s / 2, y - s / 2, s, s);
-        }
-        ctx.globalAlpha = a * ember;
-        const es = s * (1 - ember * 0.35);
-        ctx.drawImage(spr.amber, x - es / 2, y - es / 2, es, es);
+        if (ember < 1) put(c, x, y, s, a * (1 - ember));
+        put('amber', x, y, s * (1 - ember * 0.35), a * ember);
       } else {
-        ctx.globalAlpha = a;
-        ctx.drawImage(spr[c], x - s / 2, y - s / 2, s, s);
+        put(c, x, y, s, a);
       }
     }
+    if (gl) gl.end();
     for (const r of this.rockets) {
       const s = 46 * L.view.u;
       ctx.globalAlpha = 1;
