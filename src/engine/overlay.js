@@ -244,6 +244,13 @@ export class Overlay {
     this.detach();
     this.video = video;
     const onFrame = (now, meta) => {
+      const pf = this.perf;
+      if (pf && this.stamp && pf.video === video) {
+        pf.vFrames++;
+        const gap = now - this.stamp;
+        if (gap > pf.vGapMax) pf.vGapMax = gap;
+        if (gap > 70) pf.vGaps.push([+meta.mediaTime.toFixed(2), Math.round(gap)]);
+      }
       this.mediaT = meta.mediaTime; this.stamp = now;
       if (this.video === video) this.vfc = video.requestVideoFrameCallback(onFrame);
     };
@@ -552,6 +559,13 @@ export class Overlay {
     if (this.final) this.final.elapsed += dt;
     const t = this.final ? this.final.t0 + this.final.elapsed : this.time();
     const ctx = this.ctx;
+    const pf = this.perf && this.video && !this.video.paused ? this.perf : null;
+    if (pf && pf.lastNow) {
+      const iv = now - pf.lastNow;
+      pf.iv.push(iv);
+      if (iv > 50) pf.slow.push([+t.toFixed(2), Math.round(iv)]);
+    }
+    if (this.perf) this.perf.lastNow = pf ? now : 0;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
     if (!this.data) return;
@@ -570,7 +584,66 @@ export class Overlay {
     this.fx2.update(dt);
     this.fx2.draw(ctx);
     this.fx.drawFlash(ctx);
+    if (pf) {
+      const w = performance.now() - now;
+      pf.work.push(w);
+      if (w > 20) pf.heavy.push([+t.toFixed(2), Math.round(w), this.fx.ps.length]);
+    }
   };
+
+  /* ---------- playback measurements (sent to the server after each draw) ---------- */
+  perfStart(meta) {
+    this.perfStop();
+    const v = this.video, q = v && v.getVideoPlaybackQuality ? v.getVideoPlaybackQuality() : null;
+    const pf = this.perf = {
+      meta, video: v, t0: performance.now(), iv: [], work: [], slow: [], heavy: [], lt: [], waits: [],
+      vFrames: 0, vGapMax: 0, vGaps: [], q0: q ? [q.totalVideoFrames, q.droppedVideoFrames] : null, lastNow: 0,
+    };
+    try {
+      pf.obs = new PerformanceObserver((l) => {
+        for (const e of l.getEntries()) if (pf.lt.length < 60) pf.lt.push([+(this.time()).toFixed(2), Math.round(e.duration)]);
+      });
+      pf.obs.observe({ type: 'longtask' });
+    } catch { /* not supported */ }
+    pf.onWait = () => { if (pf.waits.length < 40) pf.waits.push(+v.currentTime.toFixed(2)); };
+    if (v) v.addEventListener('waiting', pf.onWait);
+  }
+  perfStop() {
+    const pf = this.perf;
+    if (!pf) return null;
+    this.perf = null;
+    if (pf.obs) pf.obs.disconnect();
+    if (pf.video) pf.video.removeEventListener('waiting', pf.onWait);
+    return pf;
+  }
+  perfReport() {
+    const pf = this.perfStop();
+    if (!pf || !pf.iv.length) return null;
+    const stat = (a) => {
+      const s = [...a].sort((x, y) => x - y), n = s.length, r = (x) => Math.round(x * 10) / 10;
+      return { n, avg: r(s.reduce((x, y) => x + y, 0) / n), p50: r(s[n >> 1]), p95: r(s[Math.floor(n * 0.95)]), max: r(s[n - 1]) };
+    };
+    const v = pf.video, q = v && v.getVideoPlaybackQuality ? v.getVideoPlaybackQuality() : null;
+    let gpu = '';
+    try {
+      const g = document.createElement('canvas').getContext('webgl2') || document.createElement('canvas').getContext('webgl');
+      const ext = g && g.getExtension('WEBGL_debug_renderer_info');
+      gpu = ext ? g.getParameter(ext.UNMASKED_RENDERER_WEBGL) : '';
+    } catch { /* ignore */ }
+    const secs = (performance.now() - pf.t0) / 1000;
+    return {
+      ...pf.meta,
+      seconds: Math.round(secs * 10) / 10,
+      fps: Math.round((pf.iv.length / secs) * 10) / 10,
+      frameMs: stat(pf.iv), overlayMs: stat(pf.work),
+      over34: pf.iv.filter((x) => x > 34).length, over50: pf.iv.filter((x) => x > 50).length, over100: pf.iv.filter((x) => x > 100).length,
+      slowFrames: pf.slow.slice(0, 40), heavyOverlay: pf.heavy.slice(0, 40), longTasks: pf.lt, videoWaits: pf.waits,
+      video: q && pf.q0 ? { decoded: q.totalVideoFrames - pf.q0[0], dropped: q.droppedVideoFrames - pf.q0[1], shown: pf.vFrames, gapMax: Math.round(pf.vGapMax), gaps: pf.vGaps.slice(0, 40), w: v.videoWidth, h: v.videoHeight } : null,
+      canvas: [this.canvas.width, this.canvas.height], css: [Math.round(this.cssW || 0), Math.round(this.cssH || 0)],
+      screen: [screen.width, screen.height], dpr: window.devicePixelRatio, cores: navigator.hardwareConcurrency, mem: navigator.deviceMemory,
+      gpu, sparksGL: Boolean(this.fx.gl), ua: navigator.userAgent,
+    };
+  }
 
   // A slow machine cannot fill a 2560px canvas over a 2K clip 60 times a second, and both stutter.
   // When frames keep running long during a show, draw the overlay at a lower resolution (kept for the session).

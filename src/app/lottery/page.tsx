@@ -19,6 +19,15 @@ type OverlayApi = {
   clear(): void;
   destroy(): void;
   onReveal?: () => void;
+  perfStart(meta: Record<string, unknown>): void;
+  perfReport(): Record<string, unknown> | null;
+};
+
+// After each draw, send what playback looked like on this machine (frame times, dropped frames, GPU)
+// to the server log, so stutter on show machines can be diagnosed from real numbers.
+const sendPerf = (engine: OverlayApi | null) => {
+  const report = engine?.perfReport();
+  if (report) void fetch('/api/perf', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(report), keepalive: true }).catch(() => {});
 };
 
 const wait = (ms: number) => new Promise<void>((r) => window.setTimeout(r, ms));
@@ -239,6 +248,7 @@ export default function LotteryPage() {
         await video.play();
       }
       playingSrc.current = video.src;
+      engine.perfStart({ effect: p.effect, winners: p.winners.length, source: video.src.startsWith('blob:') ? 'package' : 'stream', page: 'lottery' });
       setPhase('playing');
     } catch {
       revealWithoutEffect();
@@ -253,6 +263,7 @@ export default function LotteryPage() {
     Object.values(videoRefs.current).forEach((v) => { if (v) { v.pause(); v.currentTime = 0; } });
     idleVideoRef.current?.pause();
     setIdleLoopPlaying(false);
+    sendPerf(overlay.current);
     overlay.current?.clear();
     playingSrc.current = null;
     setPlan(null);
@@ -361,6 +372,7 @@ export default function LotteryPage() {
             }}
             onEnded={() => {
               if (active !== id) return;
+              sendPerf(overlay.current);
               if (groupDraw && phaseRef.current === 'playing') reveal();
               if (phaseRef.current !== 'result') return;
               const idleVideo = idleVideoRef.current;
