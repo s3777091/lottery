@@ -59,6 +59,37 @@ function glyphPoints(canvas, max = 900) {
   return pts;
 }
 
+// Where two renders of the winner card differ (the pixels of the name), as points normalised to 0..1
+// of the card, plus the centre and width of that text. The renders share every other pixel.
+function diffPoints(a, b, max = 1400) {
+  const w = a.width, h = a.height;
+  const da = a.getContext('2d').getImageData(0, 0, w, h).data;
+  const db = b.getContext('2d').getImageData(0, 0, w, h).data;
+  const step = Math.max(2, Math.round(w / 520));
+  const hit = [];
+  let x0 = w, y0 = h, x1 = 0, y1 = 0;
+  for (let y = 0; y < h; y += step) {
+    for (let x = 0; x < w; x += step) {
+      const i = (y * w + x) * 4;
+      if (Math.abs(da[i] - db[i]) + Math.abs(da[i + 1] - db[i + 1]) + Math.abs(da[i + 2] - db[i + 2]) + Math.abs(da[i + 3] - db[i + 3]) < 90) continue;
+      hit.push(x, y);
+      if (x < x0) x0 = x;
+      if (x > x1) x1 = x;
+      if (y < y0) y0 = y;
+      if (y > y1) y1 = y;
+    }
+  }
+  if (!hit.length) return null;
+  const keep = Math.min(1, max / (hit.length / 2)), pts = [];
+  for (let j = 0; j < hit.length; j += 2) if (keep >= 1 || Math.random() < keep) pts.push(hit[j] / w, hit[j + 1] / h);
+  return { pts, cx: (x0 + x1) / 2 / w, cy: (y0 + y1) / 2 / h, w: (x1 - x0) / w };
+}
+
+// The winner card arrives showing only the department (the clip's final pick); the room then holds its
+// breath while the card beats faster and faster, and only then does the name burst onto it.
+// Seconds after the card arrives:
+const REVEAL = { beats: 1.5, name: 4.4 };
+
 // The winner's name engraved on the glowing card the character touches (effect 2)
 function engravedName(text, w, h, k) {
   const c = L.canvas(w * k, h * k), x = c.getContext('2d');
@@ -182,6 +213,8 @@ export class Overlay {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
     this.fx = new FX();
+    // sparks of the name reveal fly over the winner card, so they are drawn after it
+    this.fx2 = new FX();
     this.cards = [];
     this.final = null;
     this.data = null;
@@ -196,8 +229,9 @@ export class Overlay {
     this.detach();
   }
   resize(cssW, cssH, renderWidth = 2560) {
+    this.cssW = cssW; this.cssH = cssH; this.wantW = renderWidth;
     // Keep tracking in its original 1920x1080 space; scale every layer together.
-    renderWidth = Math.max(1, Math.round(Math.min(renderWidth, cssW * Math.min(2, window.devicePixelRatio || 1))));
+    renderWidth = Math.max(1, Math.round(Math.min(renderWidth, this.capW || Infinity, cssW * Math.min(2, window.devicePixelRatio || 1))));
     if (this.canvas.width === renderWidth && this.scale === cssW / 1920) return;
     this.dpr = renderWidth / cssW;
     this.canvas.width = renderWidth;
@@ -239,7 +273,10 @@ export class Overlay {
     this.shots = [];
     this.final = null;
     this.fx.clear();
+    this.fx2.clear();
     this.winTex = null;
+    this.winLayers = null;
+    this.namePts = null;
     this.ctx.setTransform(1, 0, 0, 1, 0, 0);
     this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
   }
@@ -269,15 +306,17 @@ export class Overlay {
       const isTouch = col.kind === 'card';
       const isPanel = col.id.startsWith('P');
       const winnerName = plan.winner.englishName || '—';
-      const cw = isTouch ? g.w : isPanel ? g.w * 0.95 : this.cardW(g.w, isBrush);
+      // the final pick (brush column, touched card) names only the winner's department: the name comes on the card
+      const pickText = plan.winner.department?.trim() || winnerName;
+      const cw =isTouch ? g.w : isPanel ? g.w * 0.95 : this.cardW(g.w, isBrush);
       const ch = isTouch ? g.h : this.cardH(g.h);
       const nameAt = (j) => (names.length ? names[j % names.length] : winnerName);
       let text, tex;
       if (isTouch) {
-        text = winnerName;
+        text = pickText;
         tex = engravedName(text, cw, ch, k);
       } else if (isBrush) {
-        text = winnerName;
+        text = pickText;
         tex = verticalGold(text, cw, ch, k, FONT.brush, [], true);
       } else {
         // a column holds as many compact names as fit; the winner hides in one of them
@@ -297,7 +336,24 @@ export class Overlay {
       };
     });
     this.setupShots(data, plan, hideWinnerName);
-    this.winTex = groupDraw ? null : winnerCard({ name: (plan.winner.englishName || '—'), vietnameseName: plan.winner.name, info: plan.winner.department, description: plan.description, tier: plan.cardColor, title }, Math.min(2, Math.max(1, this.scale * this.dpr)));
+    this.fx2.clear();
+    this.winTex = null;
+    this.winLayers = null;
+    this.namePts = null;
+    if (!groupDraw) {
+      // the card is drawn twice: with only the department, and complete; the name is revealed on it later
+      const card = { name: (plan.winner.englishName || '—'), vietnameseName: plan.winner.name, info: plan.winner.department, description: plan.description, tier: plan.cardColor, title };
+      const ks = Math.min(2, Math.max(1, this.scale * this.dpr));
+      const full = winnerCard(card, ks);
+      const layers = { blank: winnerCard({ ...card, name: '', vietnameseName: '' }, ks), full };
+      this.winTex = full;
+      this.winLayers = layers;
+      // where the name sits on the card, for the sparks that gather into it (worked out off the critical path)
+      setTimeout(() => {
+        if (this.winLayers !== layers) return;
+        try { this.namePts = diffPoints(layers.blank.canvas, full.canvas, 1600); } catch { this.namePts = null; }
+      }, 300);
+    }
     this.last = performance.now();
     if (this.raf === null) this.raf = requestAnimationFrame(this.loop);
   }
@@ -312,7 +368,8 @@ export class Overlay {
     if (!fw) return;
     const W = data.width || 1920, H = data.height || 1080;
     const names = plan.candidates.map((p) => p.englishName || p.name).filter(Boolean);
-    const winner = plan.winner.englishName || plan.winner.name || '—';
+    // the big final firework spells the winner's department; the name comes on the card
+    const winner = plan.winner.department?.trim() || plan.winner.englishName || plan.winner.name || '—';
     // a heavy sans keeps letters legible when they are drawn only with dots of light
     const font = { family: FONT.sans, weight: 800 };
     const make = (text, o) => {
@@ -350,7 +407,8 @@ export class Overlay {
     });
     const w = fw.winner;
     const win = hideWinnerName ? { text: '', pts: [], x: w.x * W, y: w.y * H }
-      : make(winner, { x: w.x, y: w.y, size: 140, maxW: 1200, pts: 2200 });
+      // a department is longer than a name: more stars keep its smaller letters readable
+      : make(winner, { x: w.x, y: w.y, size: 140, maxW: 1300, pts: Math.max(2200, Math.min(4000, winner.length * 170)) });
     this.shots.push({ ...w, ...win, glow: glow(win, 'gold'), c: w.c || 'cyan', grp: 99, hold: (w.release ?? w.t + 1.5) - w.t, isWinner: true, hand: w.hand && { x: w.hand.x * W, y: w.hand.y * H } });
   }
 
@@ -487,6 +545,7 @@ export class Overlay {
     if (document.hidden || !this.data) { this.last = performance.now(); return; }
     const now = performance.now();
     const dt = Math.min(0.05, (now - this.last) / 1000);
+    this.adapt(now - this.last);
     this.last = now;
     if (this.video && this.video.ended && !this.endedAt) this.endedAt = now;
     // Keep the revealed card's timeline moving when the background video loops.
@@ -504,9 +563,29 @@ export class Overlay {
     this.fx.update(dt);
     this.drawShotGlows(ctx, t);
     this.fx.draw(ctx);
-    if (this.final && this.winTex) this.drawFinal(ctx, t);
+    if (this.final && this.winTex) {
+      this.revealSteps(t, dt);
+      this.drawFinal(ctx, t);
+    }
+    this.fx2.update(dt);
+    this.fx2.draw(ctx);
     this.fx.drawFlash(ctx);
   };
+
+  // A slow machine cannot fill a 2560px canvas over a 2K clip 60 times a second, and both stutter.
+  // When frames keep running long during a show, draw the overlay at a lower resolution (kept for the session).
+  adapt(ms) {
+    if (!this.video || this.video.paused || ms > 250) { this.slow = 0; this.frames = 0; return; }
+    this.frames = (this.frames || 0) + 1;
+    this.slow = (this.slow || 0) + (ms > 24 ? 1 : 0);
+    if (this.frames < 90) return;
+    const w = this.canvas.width;
+    if (this.slow > 45 && w > 1300 && this.cssW) {
+      this.capW = w > 1950 ? 1920 : 1280;
+      this.resize(this.cssW, this.cssH, this.wantW);
+    }
+    this.frames = 0; this.slow = 0;
+  }
 
   drawCard(ctx, card, t) {
     const sm = this.sample(card, t);
@@ -630,33 +709,141 @@ export class Overlay {
       this.fx.ring(cp.x, cp.y, 'white', 460 * cp.s, 0.9, 4);
       this.fx.burst(cp.x, cp.y, { c: tier.fx, c2: 'gold', n: 420, spd: 900 * cp.s, tw: 1, g: 60, life: [1.4, 2.6], s: [1.6, 3.2] });
       this.fx.willow(cp.x, cp.y, 'gold', 220);
+      // with a card, the reveal is when its name lands (revealSteps)
+      if (!this.winTex) this.onReveal && this.onReveal();
+    }
+  }
+
+  // Size and place of the final card at time t: it zooms in, floats, and beats while the name is awaited
+  finalGeom(t) {
+    const age = t - this.final.t0;
+    const e = Math.min(1, age / 1.25);
+    const W = this.winTex, cp = this.cardPos();
+    const fit = Math.min(0.86, 650 / W.h);
+    const w = W.w * fit * cp.s, h = W.h * fit * cp.s;
+    const r = this.final.r;
+    // heartbeat: each beat swells the card a little; once the name is there it settles
+    let pulse = 0;
+    if (r && age < r.name + 0.4) for (const b of r.beats) if (age >= b) pulse += Math.exp(-(age - b) * 10) * (1 - Math.exp(-(age - b) * 60));
+    // in the last moment before the name the card trembles
+    const tremble = r && age < r.name ? L.clamp((age - (r.name - 0.9)) / 0.9, 0, 1) : 0;
+    const sc = (0.06 + 0.94 * L.ease.outBack(e)) * (1 + 0.022 * Math.min(1.5, pulse));
+    const cx = cp.x + (tremble ? rand(-1, 1) * 3.5 * tremble : 0);
+    const cy = cp.y + Math.sin(t * 1.4) * 6 * e + (tremble ? rand(-1, 1) * 2.5 * tremble : 0);
+    return { age, e, w, h, sc, cx, cy, pulse };
+  }
+
+  // a point of the card (0..1 of its size) on screen
+  cardPoint(g, nx, ny) {
+    return { x: g.cx + (nx - 0.5) * g.w * g.sc, y: g.cy + (ny - 0.5) * g.h * g.sc };
+  }
+
+  // The name reveal on the winner card: a held breath, then the name
+  revealSteps(t, dt) {
+    const f = this.final;
+    if (!f.r) {
+      // heartbeats that come faster and faster until the name
+      const beats = [];
+      for (let b = REVEAL.beats, gap = 0.8; b < REVEAL.name - 0.15; b += gap, gap = Math.max(0.2, gap * 0.8)) beats.push(b);
+      f.r = { name: REVEAL.name, beats, done: {} };
+    }
+    const r = f.r, d = r.done, g = this.finalGeom(t), age = g.age, u = L.view.u;
+    const tier = TIER[this.plan.cardColor] || TIER.gold;
+    const np = this.namePts;
+    const nameAt = np ? this.cardPoint(g, np.cx, np.cy) : { x: g.cx, y: g.cy - g.h * 0.08 };
+    // while the name is still blank, gold dust spirals into its place, faster and faster
+    const from = 1.1;
+    if (age > from && age < r.name - 0.35) {
+      const k = L.clamp((age - from) / (r.name - from), 0, 1);
+      let n = (40 + 420 * k * k) * dt;
+      const spread = np ? np.w * g.w * g.sc * 0.4 : 120;
+      while (n > 0 && (n >= 1 || Math.random() < n)) {
+        n -= 1;
+        const a = rand(TAU), rr = rand(220, 520) * u;
+        this.fx2.add({ m: M.SPIRAL, x: nameAt.x + Math.cos(a) * rr, y: nameAt.y + Math.sin(a) * rr * 0.55, cx: nameAt.x + rand(-1, 1) * spread, cy: nameAt.y, pull: rand(120, 220), swirl: rand(220, 380) * (Math.random() < 0.5 ? 1 : -1), life: 2.5, s: rand(0.8, 1.8) * u, c: Math.random() < 0.3 ? 'white' : 'gold', fi: 0.2 });
+      }
+    }
+    for (let i = 0; i < r.beats.length; i++) {
+      if (d['b' + i] || age < r.beats[i]) continue;
+      d['b' + i] = true;
+      const k = i / Math.max(1, r.beats.length - 1);
+      this.fx.ring(nameAt.x, nameAt.y, tier.fx, (180 + 220 * k) * u, 0.55, 2 + 2 * k, 0.4);
+    }
+    // the sparks of the name burst from its centre and settle into the letters
+    if (!d.gather && age >= r.name - 0.45) {
+      d.gather = true;
+      if (np) {
+        for (let i = 0; i < np.pts.length; i += 2) {
+          const p = this.fx2.spawn();
+          if (!p) break;
+          const tgt = this.cardPoint(g, np.pts[i], np.pts[i + 1]);
+          const a = rand(TAU), rr = rand(10, 90) * u;
+          p.m = M.SEEK; p.x = nameAt.x + Math.cos(a) * rr; p.y = nameAt.y + Math.sin(a) * rr * 0.7;
+          p.vx = Math.cos(a) * rand(120, 320) * u; p.vy = Math.sin(a) * rand(120, 320) * u;
+          p.tx = tgt.x; p.ty = tgt.y; p.seekAt = rand(0, 0.08); p.ks = rand(2.2, 3.4); p.life = Infinity;
+          p.s = rand(1.1, 1.9) * u; p.c = Math.random() < 0.3 ? 'white' : 'gold';
+          p.tw = rand(3, 8); p.grp = 98; p.fi = 0.15; p.trail = 3;
+        }
+      }
+    }
+    if (!d.name && age >= r.name) {
+      d.name = true;
+      this.fx2.fadeGroup(98, 1.2, { burst: { x: nameAt.x, y: nameAt.y, v: 320 * u }, vy: -20 * u, g: 40 * u, turb: 30 });
+      this.fx.flash = 0.7;
+      this.fx.flashRGB = '255,236,200';
+      this.fx.ring(nameAt.x, nameAt.y, tier.fx, 760 * u, 1.2, 6);
+      this.fx.ring(nameAt.x, nameAt.y, 'white', 480 * u, 0.9, 4);
+      this.fx.burst(nameAt.x, nameAt.y, { c: tier.fx, c2: 'gold', n: 460, spd: 950 * u, tw: 1, g: 60, life: [1.4, 2.6], s: [1.6, 3.2] });
+      this.fx.willow(nameAt.x, nameAt.y, 'gold', 240);
       this.onReveal && this.onReveal();
     }
   }
 
   drawFinal(ctx, t) {
-    const e = Math.min(1, (t - this.final.t0) / 1.25);
-    const sc = 0.06 + 0.94 * L.ease.outBack(e);
-    const W = this.winTex;
-    const cp = this.cardPos();
-    const fit = Math.min(0.86, 650 / W.h);
-    const w = W.w * fit * cp.s, h = W.h * fit * cp.s;
-    const fl = Math.sin(t * 1.4) * 6 * e;
-    const cx = cp.x, cy = cp.y + fl;
+    const g = this.finalGeom(t), { age, e, w, h, sc, cx, cy } = g;
+    const r = this.final.r, Ls = this.winLayers || { blank: this.winTex, full: this.winTex };
+    const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const tier = TIER[this.plan.cardColor] || TIER.gold;
+    // the room darkens while everyone waits for the name, and brightens back once it is there
+    if (r) {
+      const dim = 0.5 * L.clamp((age - 0.8) / 1.5, 0, 1) * L.clamp(1 - (age - r.name) / 0.6, 0, 1);
+      if (dim > 0.01) {
+        ctx.save();
+        const v = ctx.createRadialGradient(cx, cy, Math.min(w, h) * 0.45, cx, cy, 1150);
+        v.addColorStop(0, 'rgba(0,0,0,0)');
+        v.addColorStop(1, `rgba(0,0,0,${dim})`);
+        ctx.fillStyle = v;
+        ctx.fillRect(0, 0, L.view.W, L.view.H);
+        ctx.restore();
+      }
+    }
+    const nameA = !r ? 1 : L.clamp((age - r.name) / 0.18, 0, 1);
     ctx.save();
     ctx.translate(cx, cy);
-    ctx.rotate((1 - e) * -0.25 + (this.plan.cardColor === 'gold' && !window.matchMedia('(prefers-reduced-motion: reduce)').matches ? Math.sin(t * .65) * .007 * e : 0));
+    ctx.rotate((1 - e) * -0.25 + (this.plan.cardColor === 'gold' && !reduce ? Math.sin(t * .65) * .007 * e : 0));
     ctx.scale(sc, sc);
-    ctx.shadowColor = `rgba(${(TIER[this.plan.cardColor] || TIER.gold).rgb},0.9)`;
-    ctx.shadowBlur = 60 * this.scale * this.dpr;
+    ctx.shadowColor = `rgba(${tier.rgb},0.9)`;
+    ctx.shadowBlur = (60 + 50 * Math.min(1, g.pulse)) * this.scale * this.dpr;
     ctx.globalAlpha = Math.min(1, e * 2.5);
-    ctx.drawImage(W.canvas, -w / 2, -h / 2, w, h);
+    ctx.drawImage((nameA >= 1 ? Ls.full : Ls.blank).canvas, -w / 2, -h / 2, w, h);
     ctx.shadowBlur = 0;
+    // the name fades in over the card: both renders match everywhere else
+    if (nameA > 0 && nameA < 1) {
+      ctx.globalAlpha = nameA;
+      ctx.drawImage(Ls.full.canvas, -w / 2, -h / 2, w, h);
+    }
+    ctx.globalAlpha = 1;
     ctx.save();
     ctx.translate(-w / 2, -h / 2);
-    if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) drawWinnerCardEffect(ctx, this.plan.cardColor, t, w, h);
-    drawWinnerCardForeground(ctx, this.plan.cardColor, window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : t, w, h);
+    if (!reduce) drawWinnerCardEffect(ctx, this.plan.cardColor, t, w, h);
+    drawWinnerCardForeground(ctx, this.plan.cardColor, reduce ? 0 : t, w, h);
     ctx.restore();
+    // the instant the name lands the card flares, then cools back
+    if (r && nameA > 0 && age < r.name + 0.9) {
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.globalAlpha = Math.max(0, 1 - (age - r.name) / 0.9) * 0.6;
+      ctx.drawImage(Ls.full.canvas, -w / 2, -h / 2, w, h);
+    }
     ctx.restore();
     if (e >= 1 && Math.random() < 0.6) {
       const a = rand(TAU);
