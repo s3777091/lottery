@@ -101,6 +101,8 @@ kbd { font-family: var(--ui); font-size: .72em; padding: 1px 6px; border-radius:
   100% { transform: scale(1.07) translate3d(-0.8%, -0.6%, 0); }
 }
 .fx-canvas { pointer-events: none; }
+/* WebGL sparks: added onto the layers below, like the canvas 'lighter' mode */
+.fx-sparks { mix-blend-mode: plus-lighter; }
 
 .idle-screen { position: absolute; inset: 0; background-size: cover; background-position: center; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; padding: 9% 4% 4%; transition: opacity .7s; }
 .show:not(.phase-idle) .idle-screen { opacity: 0; pointer-events: none; }

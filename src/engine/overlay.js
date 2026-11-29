@@ -215,6 +215,14 @@ export class Overlay {
     this.fx = new FX();
     // sparks of the name reveal fly over the winner card, so they are drawn after it
     this.fx2 = new FX();
+    // the sparks are WebGL canvases of their own, layered with this one: fx under it (the winner card
+    // covers them), fx2 over it; the compositor adds them onto the picture below
+    const layer = (below) => (cv) => {
+      cv.className = 'fx-canvas fx-sparks';
+      if (below) canvas.before(cv); else canvas.after(cv);
+    };
+    this.fx.mount = layer(true);
+    this.fx2.mount = layer(false);
     this.cards = [];
     this.final = null;
     this.data = null;
@@ -227,6 +235,7 @@ export class Overlay {
   destroy() {
     cancelAnimationFrame(this.raf);
     this.detach();
+    for (const f of [this.fx, this.fx2]) if (f.gl) f.gl.cv.remove();
   }
   resize(cssW, cssH, renderWidth = 2560) {
     this.cssW = cssW; this.cssH = cssH; this.wantW = renderWidth;

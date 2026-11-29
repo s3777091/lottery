@@ -56,9 +56,10 @@ class Particle {
   }
 }
 
-// Draws many glow sprites in one WebGL call, then adds the result onto a 2D canvas. Every sprite is
-// summed into the buffer exactly as 'lighter' sums it (premultiplied colour times alpha), so the picture
-// matches drawing the sprites one by one. create() returns null where WebGL 2 is not available (then no sparks are drawn).
+// Draws many glow sprites in one WebGL call into its own canvas, shown as a layer of the page that the
+// compositor adds onto what lies below (CSS plus-lighter). Every sprite is summed into the buffer as
+// 'lighter' sums it (premultiplied colour times alpha). The picture is never copied into the 2D canvas:
+// on some GPUs (seen on an RTX 5060 Ti) that first copy stalled the whole page for 12 s. create() returns null where WebGL 2 is not available (then no sparks are drawn).
 class SpriteBatch {
   static create() {
     try { return new SpriteBatch(); } catch { return null; }
@@ -153,13 +154,16 @@ class SpriteBatch {
   // draw everything put since begin() and add it onto the 2D canvas
   end() {
     const ctx = this.ctx, gl = this.gl, cv = this.cv;
-    if (!this.n) return;
+    // nothing to draw and the layer is already empty
+    if (!this.n && !this.shown) return;
     const W = ctx.canvas.width, H = ctx.canvas.height;
     if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
     const m = ctx.getTransform();
     gl.viewport(0, 0, W, H);
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT);
+    this.shown = this.n > 0;
+    if (!this.n) return;
     gl.useProgram(this.prog);
     gl.uniform4f(this.u.xf, m.a, m.d, m.e, m.f);
     gl.uniform2f(this.u.res, W, H);
@@ -168,12 +172,14 @@ class SpriteBatch {
     gl.bindBuffer(gl.ARRAY_BUFFER, this.buf);
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.data, 0, this.n * 5);
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.n);
-    ctx.save();
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.globalAlpha = 1;
-    ctx.globalCompositeOperation = 'lighter';
-    ctx.drawImage(cv, 0, 0);
-    ctx.restore();
+  }
+  // empty the layer (the page keeps showing a WebGL canvas's last picture until it is drawn again)
+  wipe() {
+    if (!this.shown || this.lost) return;
+    const gl = this.gl;
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    this.shown = false;
   }
 }
 
@@ -210,6 +216,7 @@ export class FX {
     this.rockets = [];
     this.rings = [];
     this.flash = 0;
+    if (this.gl) this.gl.wipe();
   }
   // switch a group of particles to drift away and fade out
   fadeGroup(grp, dur = 1.2, o = {}) {
@@ -372,7 +379,12 @@ export class FX {
     ctx.globalCompositeOperation = 'lighter';
     // thousands of stars a frame, and each canvas drawImage costs a couple of microseconds: they go
     // through one WebGL draw call and are added onto the canvas in one go (a lost context is made again)
-    if (this.gl === undefined || (this.gl && this.gl.lost)) this.gl = SpriteBatch.create() || false;
+    if (this.gl === undefined || (this.gl && this.gl.lost)) {
+      if (this.gl) this.gl.cv.remove();
+      this.gl = SpriteBatch.create() || false;
+      // the owner puts the sparks' canvas into the page (see Overlay)
+      if (this.gl && this.mount) this.mount(this.gl.cv);
+    }
     const gl = this.gl;
     const put = gl ? gl.begin(ctx) : null;
     for (let i = 0; put && i < ps.length; i++) {
