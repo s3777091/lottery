@@ -52,10 +52,10 @@ export function dragonWinnerCard(o,scale=1){
  x.save();x.translate(4,4);x.scale(1092/1100,512/520);panel(x);x.restore();x.strokeStyle='#ffffffaa';x.lineWidth=1.5;x.stroke();
  function text(value,cy,size,color,maxWidth=520,weight=700){if(!value)return;x.textAlign='center';x.textBaseline='middle';do{x.font=weight+' '+size+'px "Be Vietnam Pro", sans-serif';if(x.measureText(String(value)).width<=maxWidth)break;size--;}while(size>1);x.fillStyle=color;x.fillText(String(value),620,cy);}
  x.shadowColor='#ffffff';x.shadowBlur=8;
- text('WHITE JADE DRAGON',170,16,'#287d9c',300);text(o.name,228,60,'#13295a',520,800);text(o.vietnameseName,290,27,'#2f4f8c');
+ text(o.name,228,67,'#13295a',520,800);text(o.vietnameseName,290,32,'#2f4f8c');
  const value=String(o.description||'').trim();let size=24,lines=[];
  if(value){do{lines=[];let line='';x.font='700 '+size+'px "Be Vietnam Pro", sans-serif';for(const word of value.split(/\s+/)){const next=line?line+' '+word:word;if(line&&x.measureText(next).width>520){lines.push(line);line=word;}else line=next;}if(line)lines.push(line);if(lines.length<=2&&lines.every(v=>x.measureText(v).width<=520))break;size--;}while(size>1);lines.forEach((v,i)=>text(v,344+(i-(lines.length-1)/2)*29,size,'#1d3a72',520));}
- text(o.info,402,19,'#28738e');
+ text(o.info,402,27,'#28738e');
  x.shadowBlur=0;
  return {canvas,w:DRAGON_W,h:DRAGON_H};
 }

@@ -80,9 +80,8 @@ export function roosterWinnerCard(o, scale = 1) {
     x.fillStyle = color; x.fillText(String(value), 757, y);
   }
   x.shadowColor = '#ffffff'; x.shadowBlur = 5;
-  text('DAWN ROOSTER', 306, 20, '#866330');
-  text(o.name, 361, 60, '#244f50', 800);
-  text(o.vietnameseName, 411, 26, '#396c69');
+  text(o.name, 361, 67, '#244f50', 800);
+  text(o.vietnameseName, 411, 31, '#396c69');
   const words = String(o.description || '').trim().split(/\s+/).filter(Boolean);
   let lines = [], size = 23;
   do {
@@ -96,7 +95,7 @@ export function roosterWinnerCard(o, scale = 1) {
     size--;
   } while (size > 1);
   lines.forEach((line, i) => text(line, 458 + (i - (lines.length - 1) / 2) * 27, size, '#244f50', 600));
-  text(o.info, 512, 18, '#866330', 600);
+  text(o.info, 512, 25, '#866330', 600);
   return { canvas, w: W, h: H };
 }
 

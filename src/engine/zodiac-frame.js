@@ -63,10 +63,8 @@ export function zodiacWinnerCard(o, scale = 1, paintBackground) {
   }
   x.shadowColor = '#03040bcc'; x.shadowBlur = 8;
   const rows = theme.rows || [272, 302, 365, 420, 467, 526];
-  text(theme.title, rows[0], 20, theme.accent);
-  text(theme.rank, rows[1], 11, theme.accent, 635, 500);
-  text(o.name, rows[2], 60, theme.ink, 635, 800);
-  text(o.vietnameseName, rows[3], 26, theme.accent);
+  text(o.name, rows[2], 67, theme.ink, 635, 800);
+  text(o.vietnameseName, rows[3], 31, theme.accent);
   const words = String(o.description || '').trim().split(/\s+/).filter(Boolean);
   let lines = [], size = 23;
   do {
@@ -80,7 +78,7 @@ export function zodiacWinnerCard(o, scale = 1, paintBackground) {
     size--;
   } while (size > 1);
   lines.forEach((line, i) => text(line, rows[4] + (i - (lines.length - 1) / 2) * 27, size, theme.ink, 610, 600));
-  text(o.info, rows[5], 18, theme.accent, 610, 600);
+  text(o.info, rows[5], 25, theme.accent, 610, 600);
   return { canvas, w: FRAME_W, h: FRAME_H };
 }
 export function drawZodiacFrame(ctx, tier, time, width, height) {

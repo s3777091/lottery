@@ -23,8 +23,7 @@ export function oxWinnerCard(o, scale = 1) {
     do { x.font = `${weight} ${size}px "Be Vietnam Pro", sans-serif`; if (x.measureText(String(value)).width <= 740) break; } while (--size > 1);
     x.fillStyle = color; x.fillText(String(value), 815, y);
   }
-  text('CELESTIAL OX', 335, 16, '#c6b3ed', 600);
-  text(o.name, 390, 54, '#faf7ff', 800); text(o.vietnameseName, 438, 26, '#ded6f4');
+  text(o.name, 390, 60, '#faf7ff', 800); text(o.vietnameseName, 438, 31, '#ded6f4');
   let size = 24, lines;
   do {
     lines = []; let line = ''; x.font = `600 ${size}px "Be Vietnam Pro", sans-serif`;
@@ -36,7 +35,7 @@ export function oxWinnerCard(o, scale = 1) {
     if (lines.length <= 2 && lines.every(v => x.measureText(v).width <= 730)) break;
   } while (--size > 1);
   lines.forEach((line, i) => text(line, 484 + (i - (lines.length - 1) / 2) * 28, size, '#e5dbff', 600));
-  text(o.info, 532, 17, '#adcfed', 600);
+  text(o.info, 532, 24, '#adcfed', 600);
   return { canvas, w: W, h: H };
 }
 

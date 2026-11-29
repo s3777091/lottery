@@ -53,8 +53,8 @@ export function monkeyWinnerCard(o, scale = 1) {
     x.fillStyle = color; x.fillText(String(value), W / 2, y);
   }
   x.shadowColor = '#000'; x.shadowBlur = 6;
-  text(o.name, 326, 60, 800);
-  text(o.vietnameseName, 384, 26, 700);
+  text(o.name, 326, 67, 800);
+  text(o.vietnameseName, 384, 31, 700);
   const words = String(o.description || '').trim().split(/\s+/).filter(Boolean);
   let lines = [], size = 23;
   do {
@@ -69,7 +69,7 @@ export function monkeyWinnerCard(o, scale = 1) {
     if (lines.length <= 2 && lines.every(v => x.measureText(v).width <= 610)) break;
   } while (--size > 1);
   lines.forEach((line, i) => text(line, 424 + (i - (lines.length - 1) / 2) * 25, size, 600));
-  text(o.info, 466, 16, 600, '#d8bd82');
+  text(o.info, 466, 22, 600, '#d8bd82');
   return { canvas, w: W, h: H };
 }
 

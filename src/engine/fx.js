@@ -69,7 +69,23 @@ class SpriteBatch {
     const gl = cv.getContext('webgl2', { alpha: true, premultipliedAlpha: true, antialias: false, depth: false, stencil: false });
     if (!gl) throw new Error('no webgl2');
     this.cv = cv; this.gl = gl; this.lost = false;
-    cv.addEventListener('webglcontextlost', () => { this.lost = true; });
+    this.initialize();
+    cv.addEventListener('webglcontextlost', (event) => {
+      if (!this.disposed) event.preventDefault();
+      this.lost = true;
+    });
+    cv.addEventListener('webglcontextrestored', () => {
+      if (this.disposed) return;
+      try {
+        this.initialize();
+        this.lost = false;
+      } catch {
+        this.lost = true;
+      }
+    });
+  }
+  initialize() {
+    const gl = this.gl;
     const sh = (type, src) => {
       const o = gl.createShader(type);
       gl.shaderSource(o, src);
@@ -122,7 +138,7 @@ class SpriteBatch {
     this.grow(16384);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE);
-    this.n = 0; this.ctx = null;
+    this.n = 0; this.ctx = null; this.shown = false;
     // made once, so the call per sprite does not allocate
     this.put = (k, x, y, w, a) => {
       if (this.n >= this.cap) this.grow(this.cap * 2);
@@ -181,6 +197,11 @@ class SpriteBatch {
     gl.clear(gl.COLOR_BUFFER_BIT);
     this.shown = false;
   }
+  dispose() {
+    this.disposed = true;
+    this.cv.remove();
+    this.gl.getExtension('WEBGL_lose_context')?.loseContext();
+  }
 }
 
 export class FX {
@@ -196,6 +217,17 @@ export class FX {
     // make the particles up front, while the page loads, so the first shell does not stall a frame
     for (let i = 0; i < 6000; i++) this.pool.push(new Particle());
     sprites();
+  }
+  // Allocate the display layer and submit its first draw before the video starts.
+  prepare(ctx) {
+    if (this.gl !== undefined) return;
+    this.gl = SpriteBatch.create();
+    if (!this.gl) return;
+    this.mount(this.gl.cv);
+    const put = this.gl.begin(ctx);
+    put('white', 0, 0, 1, 0);
+    this.gl.end();
+    this.gl.gl.flush();
   }
   // a fresh particle (reused from the pool when possible); hot emitters set its fields directly
   spawn() {
@@ -377,15 +409,8 @@ export class FX {
     const spr = SPR, t = this.t, ps = this.ps;
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
-    // thousands of stars a frame, and each canvas drawImage costs a couple of microseconds: they go
-    // through one WebGL draw call and are added onto the canvas in one go (a lost context is made again)
-    if (this.gl === undefined || (this.gl && this.gl.lost)) {
-      if (this.gl) this.gl.cv.remove();
-      this.gl = SpriteBatch.create() || false;
-      // the owner puts the sparks' canvas into the page (see Overlay)
-      if (this.gl && this.mount) this.mount(this.gl.cv);
-    }
-    const gl = this.gl;
+    // The restored context resumes drawing on its original layer.
+    const gl = this.gl && !this.gl.lost ? this.gl : null;
     const put = gl ? gl.begin(ctx) : null;
     for (let i = 0; put && i < ps.length; i++) {
       const p = ps[i];

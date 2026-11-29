@@ -29,7 +29,7 @@ def export(src, dst, off, meta, extra=None):
         cols.append({'id': c['id'], 'kind': c['kind'], 'peak': int(fr[peak]['f'] - off), 'frames': frames})
     json.dump(dict(meta, fps=30, width=1920, height=1080, columns=cols), open(dst, 'w'), separators=(',', ':'))
     print(dst, len(cols))
-P = 'D:/workspace/lottery/public/effects/'
+P = 'C:/Users/ADMIN/source/lottery/public/effects/'
 if 'f' in sys.argv[1:]:
     export('f1/cols_f.json', P + 'effect1-female.json', 0, {'id': 'effect1-female', 'video': '/videos/effect1-female.mp4', 'vortex': 13.4, 'moon': 14.3, 'duration': 16.73})
 if 'm' in sys.argv[1:]:

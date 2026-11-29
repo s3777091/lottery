@@ -1,6 +1,18 @@
 // @ts-nocheck
 /* Shared helpers: math, easing, canvas and text sampling. */
 export const L = {};
+
+// Every canvas the engine prepares off-screen (name cards, glows, winner card, sprites) is drawn on the
+// CPU, at once: a GPU canvas defers its blurs and shadows until the texture is first shown, mid-clip, and
+// reading its pixels back stalls the GPU. Only canvases already in the page (the overlay) stay on the GPU.
+if (typeof HTMLCanvasElement !== 'undefined' && !HTMLCanvasElement.prototype.__engineCpu) {
+  const getContext = HTMLCanvasElement.prototype.getContext;
+  HTMLCanvasElement.prototype.getContext = function (type, opts) {
+    if (type === '2d' && !this.isConnected) opts = { willReadFrequently: true, ...opts };
+    return getContext.call(this, type, opts);
+  };
+  HTMLCanvasElement.prototype.__engineCpu = true;
+}
 {
   L.TAU = Math.PI * 2;
   L.rand = (a, b) => (b === undefined ? Math.random() * a : a + Math.random() * (b - a));

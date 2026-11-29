@@ -62,14 +62,20 @@ function glyphPoints(canvas, max = 900) {
 // Where two renders of the winner card differ (the pixels of the name), as points normalised to 0..1
 // of the card, plus the centre and width of that text. The renders share every other pixel.
 function diffPoints(a, b, max = 1400) {
-  const w = a.width, h = a.height;
-  const da = a.getContext('2d').getImageData(0, 0, w, h).data;
-  const db = b.getContext('2d').getImageData(0, 0, w, h).data;
-  const step = Math.max(2, Math.round(w / 520));
+  const step = Math.max(2, Math.round(a.width / 520));
+  const w = Math.ceil(a.width / step), h = Math.ceil(a.height / step);
+  const ctx = L.canvas(w, h).getContext('2d', { willReadFrequently: true });
+  ctx.imageSmoothingEnabled = false;
+  const pixels = (card) => {
+    ctx.clearRect(0, 0, w, h);
+    ctx.drawImage(card, 0, 0, w, h);
+    return ctx.getImageData(0, 0, w, h).data;
+  };
+  const da = pixels(a), db = pixels(b);
   const hit = [];
   let x0 = w, y0 = h, x1 = 0, y1 = 0;
-  for (let y = 0; y < h; y += step) {
-    for (let x = 0; x < w; x += step) {
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
       const i = (y * w + x) * 4;
       if (Math.abs(da[i] - db[i]) + Math.abs(da[i + 1] - db[i + 1]) + Math.abs(da[i + 2] - db[i + 2]) + Math.abs(da[i + 3] - db[i + 3]) < 90) continue;
       hit.push(x, y);
@@ -89,6 +95,7 @@ function diffPoints(a, b, max = 1400) {
 // breath while the card beats faster and faster, and only then does the name burst onto it.
 // Seconds after the card arrives:
 const REVEAL = { beats: 1.5, name: 4.4 };
+const FRAME_STALL_MS = 1000;
 
 // The winner's name engraved on the glowing card the character touches (effect 2)
 function engravedName(text, w, h, k) {
@@ -211,7 +218,9 @@ function verticalGold(text, w, h, k, family, pool = [], single = false) {
 export class Overlay {
   constructor(canvas) {
     this.canvas = canvas;
-    this.ctx = canvas.getContext('2d');
+    // ?canvas=cpu (diagnosis): draw this canvas on the CPU instead of the GPU (willReadFrequently does that)
+    this.cpuCanvas = typeof location !== 'undefined' && new URLSearchParams(location.search).get('canvas') === 'cpu';
+    this.ctx = canvas.getContext('2d', this.cpuCanvas ? { willReadFrequently: true } : undefined);
     this.fx = new FX();
     // sparks of the name reveal fly over the winner card, so they are drawn after it
     this.fx2 = new FX();
@@ -226,16 +235,16 @@ export class Overlay {
     this.cards = [];
     this.final = null;
     this.data = null;
-    this.mediaT = 0; this.stamp = 0; this.playing = false; this.endedAt = 0;
-    this.last = performance.now();
+    this.startedAt = null;
+    this.stamp = 0;
     this.scale = 1; this.dpr = 1;
     L.view.W = 1920; L.view.H = 1080; L.view.u = 1; L.view.dpr = 1;
     this.raf = null;
   }
   destroy() {
-    cancelAnimationFrame(this.raf);
     this.detach();
-    for (const f of [this.fx, this.fx2]) if (f.gl) f.gl.cv.remove();
+    this.perfStop();
+    for (const f of [this.fx, this.fx2]) f.gl?.dispose();
   }
   resize(cssW, cssH, renderWidth = 2560) {
     this.cssW = cssW; this.cssH = cssH; this.wantW = renderWidth;
@@ -249,40 +258,55 @@ export class Overlay {
   }
 
   /* ---------- video sync ---------- */
-  attach(video) {
+  start(video, onReveal, onClipEnd) {
     this.detach();
     this.video = video;
+    const now = performance.now();
+    this.startedAt = now - video.currentTime * 1000;
+    this.mediaTime = video.currentTime;
+    this.last = this.lastAnimation = this.stamp = now;
+    this.triedFrameRecovery = false;
+    this.onReveal = this.plan.winners.length === 1 ? onReveal : null;
+    this.onClipEnd = onClipEnd;
     const onFrame = (now, meta) => {
+      if (this.video !== video) return;
+      const gap = now - this.stamp;
       const pf = this.perf;
       if (pf && this.stamp && pf.video === video) {
         pf.vFrames++;
-        const gap = now - this.stamp;
         if (gap > pf.vGapMax) pf.vGapMax = gap;
         if (gap > 70) pf.vGaps.push([+meta.mediaTime.toFixed(2), Math.round(gap)]);
       }
-      this.mediaT = meta.mediaTime; this.stamp = now;
-      if (this.video === video) this.vfc = video.requestVideoFrameCallback(onFrame);
+      if (gap < 250 && Math.abs(this.time(now) - meta.mediaTime) < 0.25) this.triedFrameRecovery = false;
+      this.mediaTime = meta.mediaTime;
+      this.stamp = now;
+      this.vfc = video.requestVideoFrameCallback(onFrame);
     };
     if (video.requestVideoFrameCallback) this.vfc = video.requestVideoFrameCallback(onFrame);
+    this.raf = requestAnimationFrame(this.loop);
+    this.timer = window.setInterval(this.advancePlayback, 1000 / this.data.fps);
   }
   detach() {
-    if (this.video && this.vfc && this.video.cancelVideoFrameCallback) this.video.cancelVideoFrameCallback(this.vfc);
+    cancelAnimationFrame(this.raf);
+    clearInterval(this.timer);
+    if (this.video && this.vfc != null) this.video.cancelVideoFrameCallback(this.vfc);
     this.video = null;
-    this.vfc = null;
-    this.stamp = 0;
+    this.raf = this.vfc = this.timer = null;
+    this.onReveal = this.onClipEnd = null;
+    this.startedAt = null;
   }
-  time() {
-    const v = this.video;
-    if (!v) return 0;
-    if (v.ended) return (this.data ? this.data.duration : v.duration) + (performance.now() - (this.endedAt || performance.now())) / 1000;
-    if (v.paused || !v.requestVideoFrameCallback || !this.stamp) return v.currentTime;
-    const t = this.mediaT + ((performance.now() - this.stamp) / 1000) * v.playbackRate;
-    return Math.abs(t - v.currentTime) > 0.25 ? v.currentTime : t;
+  time(now = performance.now()) {
+    return this.startedAt === null ? 0 : (now - this.startedAt) / 1000;
+  }
+  skipTo(t) {
+    if (!this.video || this.time() >= t) return;
+    this.video.currentTime = t;
+    this.stamp = performance.now();
+    this.mediaTime = t;
+    this.startedAt = this.stamp - t * 1000;
   }
 
   clear() {
-    cancelAnimationFrame(this.raf);
-    this.raf = null;
     this.detach();
     this.data = null;
     this.cards = [];
@@ -306,8 +330,6 @@ export class Overlay {
     this.title = title;
     this.fx.clear();
     this.final = null;
-    this.revealed = false;
-    this.endedAt = 0;
     const k = Math.min(2, Math.max(1, this.scale * this.dpr * 1.2));
     const small = data.columns.filter((c) => c.kind !== 'brush');
     // winner hides among the candidates in one of the columns of the main shot
@@ -351,6 +373,8 @@ export class Overlay {
         prevI: 0, peakSeen: false, dust: 0, touched: false, pts: null,
       };
     });
+    // the dust points come from the cards' pixels: read them now, not when a card starts to dissolve mid-clip
+    for (const c of this.cards) if (!c.isTouch && !c.hidden && c.tex) c.pts = glyphPoints(c.tex);
     this.setupShots(data, plan, hideWinnerName);
     this.fx2.clear();
     this.winTex = null;
@@ -364,14 +388,19 @@ export class Overlay {
       const layers = { blank: winnerCard({ ...card, name: '', vietnameseName: '' }, ks), full };
       this.winTex = full;
       this.winLayers = layers;
-      // where the name sits on the card, for the sparks that gather into it (worked out off the critical path)
-      setTimeout(() => {
-        if (this.winLayers !== layers) return;
-        try { this.namePts = diffPoints(layers.blank.canvas, full.canvas, 1600); } catch { this.namePts = null; }
-      }, 300);
+      // Sample the lettering during setup so the reveal only reads the prepared points.
+      try { this.namePts = diffPoints(layers.blank.canvas, full.canvas, 1600); } catch { this.namePts = null; }
     }
-    this.last = performance.now();
-    if (this.raf === null) this.raf = requestAnimationFrame(this.loop);
+    this.fx.prepare(this.ctx);
+    this.fx2.prepare(this.ctx);
+    if (this.gpu === undefined) {
+      this.gpu = '';
+      try {
+        const gl = this.fx.gl?.gl;
+        const ext = gl?.getExtension('WEBGL_debug_renderer_info');
+        if (ext) this.gpu = gl.getParameter(ext.UNMASKED_RENDERER_WEBGL);
+      } catch { /* renderer details are optional */ }
+    }
   }
   /* ---------- effect 3: fireworks that burst into names ---------- */
   // Every firework of the clip (or an extra canvas rocket in empty sky) explodes into one candidate's
@@ -556,17 +585,55 @@ export class Overlay {
   }
 
   /* ---------- per frame ---------- */
+  // Display callbacks can stop together while ordinary timers still run. Deliver the
+  // result on the show clock, including draws whose name lands after the clip ends.
+  advancePlayback = () => {
+    const video = this.video;
+    if (!video || !this.data) return;
+    const now = performance.now(), t = this.time(now);
+    const duration = Number.isFinite(video.duration) ? video.duration : this.data.duration;
+    const animationGap = now - this.lastAnimation;
+    const videoGap = now - this.stamp;
+    const framesStalled = animationGap >= FRAME_STALL_MS && (!video.requestVideoFrameCallback || videoGap >= FRAME_STALL_MS);
+
+    if (this.onReveal && t >= this.data.moon + REVEAL.name) {
+      const reveal = this.onReveal;
+      this.onReveal = null;
+      reveal((framesStalled && !document.hidden) || this.ctx.isContextLost?.() === true);
+      if (this.video !== video) return;
+    }
+    if (this.onClipEnd && (video.ended || t >= duration + 0.25)) {
+      const end = this.onClipEnd;
+      this.onClipEnd = null;
+      end();
+    }
+    if (document.hidden) return;
+    // Ask for a fresh frame once if the player stops presenting. Seeking the existing
+    // source preserves the draw and avoids reloading the clip from the beginning.
+    const mediaBehind = t - video.currentTime >= FRAME_STALL_MS / 1000;
+    if ((mediaBehind || (video.requestVideoFrameCallback && videoGap >= FRAME_STALL_MS)) && !this.triedFrameRecovery &&
+        !video.paused && !video.seeking && video.readyState >= 1 && t < duration - 0.25) {
+      this.triedFrameRecovery = true;
+      video.currentTime = t;
+    }
+    if (animationGap >= 100) this.paint(now);
+  };
   loop = () => {
     this.raf = requestAnimationFrame(this.loop);
-    if (document.hidden || !this.data) { this.last = performance.now(); return; }
-    const now = performance.now();
+    this.lastAnimation = performance.now();
+    if (!document.hidden) this.paint(this.lastAnimation);
+  };
+  paint(now) {
+    if (!this.data) return;
     const dt = Math.min(0.05, (now - this.last) / 1000);
     this.adapt(now - this.last);
     this.last = now;
-    if (this.video && this.video.ended && !this.endedAt) this.endedAt = now;
-    // Keep the revealed card's timeline moving when the background video loops.
-    if (this.final) this.final.elapsed += dt;
-    const t = this.final ? this.final.t0 + this.final.elapsed : this.time();
+    const t = this.time(now);
+    // Track the camera from the last presented frame during healthy playback.
+    // Use the show clock through interruptions and across the end of the clip.
+    const frameAge = (now - this.stamp) / 1000;
+    const mediaTime = this.mediaTime + frameAge;
+    const trackingTime = frameAge < 0.1 && Math.abs(mediaTime - t) < 0.25 ? mediaTime : t;
     const ctx = this.ctx;
     const pf = this.perf && this.video && !this.video.paused ? this.perf : null;
     if (pf && pf.lastNow) {
@@ -577,14 +644,13 @@ export class Overlay {
     if (this.perf) this.perf.lastNow = pf ? now : 0;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
-    if (!this.data) return;
     const s = this.scale * this.dpr;
     ctx.setTransform(s, 0, 0, s, 0, 0);
-    for (const c of this.cards) this.drawCard(ctx, c, t);
-    this.fireworks(t, dt);
+    for (const c of this.cards) this.drawCard(ctx, c, trackingTime);
+    this.fireworks(trackingTime, dt);
     this.finale(t, dt);
     this.fx.update(dt);
-    this.drawShotGlows(ctx, t);
+    this.drawShotGlows(ctx, trackingTime);
     const f0 = pf ? performance.now() : 0;
     this.fx.draw(ctx);
     if (pf) pf.fx.push(performance.now() - f0);
@@ -600,7 +666,7 @@ export class Overlay {
       pf.work.push(w);
       if (w > 20) pf.heavy.push([+t.toFixed(2), Math.round(w), this.fx.ps.length]);
     }
-  };
+  }
 
   /* ---------- playback measurements (sent to the server after each draw) ---------- */
   perfStart(meta) {
@@ -636,12 +702,6 @@ export class Overlay {
       return { n, avg: r(s.reduce((x, y) => x + y, 0) / n), p50: r(s[n >> 1]), p95: r(s[Math.floor(n * 0.95)]), max: r(s[n - 1]) };
     };
     const v = pf.video, q = v && v.getVideoPlaybackQuality ? v.getVideoPlaybackQuality() : null;
-    // the GPU name from the sparks' own WebGL context (making another context every report would cost one)
-    let gpu = '';
-    try {
-      const g = this.fx.gl && this.fx.gl.gl, ext = g && g.getExtension('WEBGL_debug_renderer_info');
-      gpu = ext ? g.getParameter(ext.UNMASKED_RENDERER_WEBGL) : '';
-    } catch { /* ignore */ }
     const secs = (performance.now() - pf.t0) / 1000;
     return {
       ...pf.meta,
@@ -653,7 +713,7 @@ export class Overlay {
       video: q && pf.q0 ? { decoded: q.totalVideoFrames - pf.q0[0], dropped: q.droppedVideoFrames - pf.q0[1], shown: pf.vFrames, gapMax: Math.round(pf.vGapMax), gaps: pf.vGaps.slice(0, 40), w: v.videoWidth, h: v.videoHeight } : null,
       canvas: [this.canvas.width, this.canvas.height], css: [Math.round(this.cssW || 0), Math.round(this.cssH || 0)],
       screen: [screen.width, screen.height], dpr: window.devicePixelRatio, cores: navigator.hardwareConcurrency, mem: navigator.deviceMemory,
-      gpu, sparksGL: Boolean(this.fx.gl), ua: navigator.userAgent,
+      gpu: this.gpu, sparksGL: Boolean(this.fx.gl && !this.fx.gl.lost), cpuCanvas: this.cpuCanvas, ua: navigator.userAgent,
     };
   }
 
@@ -786,7 +846,7 @@ export class Overlay {
     }
     if (t >= d.moon && !this.final) {
       const tier = TIER[this.plan.cardColor] || TIER.gold;
-      this.final = { t0: t, elapsed: 0 };
+      this.final = { t0: d.moon };
       this.fx.flash = 0.75;
       this.fx.flashRGB = '255,236,200';
       const cp = this.cardPos();
@@ -794,8 +854,6 @@ export class Overlay {
       this.fx.ring(cp.x, cp.y, 'white', 460 * cp.s, 0.9, 4);
       this.fx.burst(cp.x, cp.y, { c: tier.fx, c2: 'gold', n: 420, spd: 900 * cp.s, tw: 1, g: 60, life: [1.4, 2.6], s: [1.6, 3.2] });
       this.fx.willow(cp.x, cp.y, 'gold', 220);
-      // with a card, the reveal is when its name lands (revealSteps)
-      if (!this.winTex) this.onReveal && this.onReveal();
     }
   }
 
@@ -880,7 +938,6 @@ export class Overlay {
       this.fx.ring(nameAt.x, nameAt.y, 'white', 480 * u, 0.9, 4);
       this.fx.burst(nameAt.x, nameAt.y, { c: tier.fx, c2: 'gold', n: 460, spd: 950 * u, tw: 1, g: 60, life: [1.4, 2.6], s: [1.6, 3.2] });
       this.fx.willow(nameAt.x, nameAt.y, 'gold', 240);
-      this.onReveal && this.onReveal();
     }
   }
 

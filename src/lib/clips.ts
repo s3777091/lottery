@@ -25,11 +25,9 @@ export async function storedClip(file: string): Promise<Blob | null> {
   }
 }
 
-// the clip as a Blob: the stored copy, or downloaded whole (not written to disk: that is the package's job)
-export async function fetchClip(file: string): Promise<Blob> {
-  const hit = await storedClip(file);
-  if (hit) return hit;
-  const r = await fetch(clipUrl(file));
+// Download a whole clip when the selected file is absent from the stored package.
+export async function downloadClip(file: string, signal: AbortSignal): Promise<Blob> {
+  const r = await fetch(clipUrl(file), { signal });
   if (!r.ok) throw new Error(`clip ${r.status}`);
   return r.blob();
 }

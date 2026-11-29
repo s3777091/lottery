@@ -1,25 +1,27 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { flushSync } from 'react-dom';
 import Link from 'next/link';
 import { ArrowRightIcon, GearIcon, SpeakerLoudIcon, SpeakerOffIcon, EnterFullScreenIcon, ExitFullScreenIcon } from '@radix-ui/react-icons';
 import type { DrawPlan, EffectId, ShowState, VideoQuality, Winner } from '@/lib/types';
 import { EFFECT_IDS, SINGLE_DRAW_CHOICES, plannedEffect, plannedWinnerCount } from '@/lib/types';
 import { loadWinnerCardAssets } from '@/engine/winner-card';
 import { loadCanvasFonts } from '@/engine/fonts';
-import { ASSET_V, clipUrl, fetchClip, storedClip } from '@/lib/clips';
+import { ASSET_V, clipUrl, downloadClip, storedClip } from '@/lib/clips';
 import { QUALITY_KEY, machineQuality } from '@/lib/quality';
 
 type Phase = 'idle' | 'loading' | 'playing' | 'result';
 type Pick = EffectId | 'random' | null;
 type EffectData = { id: EffectId; video: string; vortex: number; moon: number; duration: number; fps: number; columns: unknown[] };
+type Playback = { clipAbort: AbortController; video?: HTMLVideoElement; finishClip?: () => void };
 type OverlayApi = {
   resize(w: number, h: number, renderWidth?: number): void;
   setup(d: EffectData, p: DrawPlan, title: string, hideWinnerName?: boolean): void;
-  attach(v: HTMLVideoElement): void;
+  start(video: HTMLVideoElement, onReveal: (needsWinnerList: boolean) => void, onClipEnd: () => void): void;
+  skipTo(time: number): void;
   clear(): void;
   destroy(): void;
-  onReveal?: () => void;
   perfStart(meta: Record<string, unknown>): void;
   perfReport(stop?: boolean): Record<string, unknown> | null;
 };
@@ -70,7 +72,26 @@ const traceStart = (engine: OverlayApi | null) => {
 };
 const sendPerf = (engine: OverlayApi | null) => traceSend(engine, true);
 
-const wait = (ms: number) => new Promise<void>((r) => window.setTimeout(r, ms));
+async function withTimeout<T>(operation: Promise<T>, ms: number): Promise<T> {
+  let timer: number | undefined;
+  try {
+    return await Promise.race([operation, new Promise<never>((_, reject) => {
+      timer = window.setTimeout(() => reject(new Error('Effect startup timed out')), ms);
+    })]);
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+function releaseClip(video: HTMLVideoElement, src: string) {
+  const assigned = video.getAttribute('src');
+  if (!assigned || assigned === src) {
+    video.pause();
+    video.removeAttribute('src');
+    video.load();
+  }
+  if (src.startsWith('blob:')) URL.revokeObjectURL(src);
+}
 
 export default function LotteryPage() {
   const stageRef = useRef<HTMLDivElement>(null);
@@ -82,6 +103,7 @@ export default function LotteryPage() {
   const refreshPending = useRef<Promise<ShowState | null> | null>(null);
   const lastCmd = useRef<string | null | undefined>(undefined);
   const phaseRef = useRef<Phase>('idle');
+  const playback = useRef<Playback | null>(null);
   const absentPending = useRef(false);
 
   const [show, setShow] = useState<ShowState | null>(null);
@@ -91,6 +113,7 @@ export default function LotteryPage() {
   const [effectFailed, setEffectFailed] = useState(false);
   const [absentIds, setAbsentIds] = useState<string[]>([]);
   const [markingAbsent, setMarkingAbsent] = useState(false);
+  const [mainClipEnded, setMainClipEnded] = useState(false);
   const [idleLoopPlaying, setIdleLoopPlaying] = useState(false);
   const [active, setActive] = useState<EffectId>('effect1-female');
   const [toast, setToast] = useState('');
@@ -132,17 +155,14 @@ export default function LotteryPage() {
   const flash = (m: string) => { setToast(m); window.setTimeout(() => setToast(''), 3200); };
   const reveal = useCallback(() => { setRevealed(true); setPhase('result'); }, []);
   const revealWithoutEffect = useCallback(() => {
+    playback.current?.video?.pause();
+    playback.current = null;
+    sendPerf(overlay.current);
     overlay.current?.clear();
+    setMainClipEnded(true);
     setEffectFailed(true);
     reveal();
   }, [reveal]);
-
-  // Only the clip in use (and the idle loop after a draw) holds media: every loaded 2K <video> keeps a
-  // decoder, and once Chrome runs out of hardware decoders it decodes 1440p on the CPU and the show stutters.
-  useEffect(() => {
-    const els = [...Object.entries(videoRefs.current).filter(([id]) => id !== active).map(([, v]) => v), phase === 'result' ? null : idleVideoRef.current];
-    for (const v of els) if (v && !v.getAttribute('src') && v.readyState > 0) v.load();
-  }, [active, phase]);
 
   /* ---------- engine + layout ---------- */
   useEffect(() => {
@@ -172,8 +192,13 @@ export default function LotteryPage() {
     );
     return () => {
       alive = false;
+      playback.current?.clipAbort.abort();
+      playback.current?.video?.pause();
+      playback.current = null;
+      sendPerf(overlay.current);
       window.removeEventListener('resize', fit);
       overlay.current?.destroy();
+      overlay.current = null;
     };
   }, []);
 
@@ -206,62 +231,61 @@ export default function LotteryPage() {
     pickSaving.current = req;
   }, [refresh]);
 
-  // While idle, point the preloading video at the effect the next draw will use.
-  const nextConcrete = phase === 'idle' && nextPlan && nextPlan.effect !== 'random' ? nextPlan.effect : null;
-  useEffect(() => { if (nextConcrete) setActive(nextConcrete); }, [nextConcrete]);
-
   /* ---------- whole clips, played from disk or memory ---------- */
-  // A clip streamed while it plays stalls whenever the venue network dips below its bitrate (~20 Mbps).
-  // Clips play whole: from the effects package stored on this machine (Admin > Cài đặt), else the drawn
-  // clip alone is downloaded in full when the draw starts. Nothing is downloaded while the page sits idle.
-  const [clipUrls, setClipUrls] = useState<Record<string, string>>({});
-  const clipLoads = useRef<Record<string, Promise<string | null>>>({});
-  // the source the running clip started with: nothing may reload it mid-show
-  const playingSrc = useRef<string | null>(null);
-  const loadFile = useCallback((file: string, download: boolean) => {
-    const key = download ? `${file}|dl` : file;
-    if (!clipLoads.current[key]) {
-      clipLoads.current[key] = (download ? fetchClip(file) : storedClip(file))
-        .then((b) => {
-          if (!b) { delete clipLoads.current[key]; return null; }
-          const url = URL.createObjectURL(b);
-          setClipUrls((m) => ({ ...m, [file]: url }));
-          return url;
-        })
-        .catch((error) => { delete clipLoads.current[key]; throw error; });
-    }
-    return clipLoads.current[key];
-  }, []);
-  const loadClip = useCallback((id: EffectId) => loadFile(`${id}-${videoQuality}.mp4`, true), [loadFile, videoQuality]);
-  // while idle, point the clips at their stored copies (a local read, no network)
+  const nextConcrete = nextPlan && nextPlan.effect !== 'random' ? nextPlan.effect : null;
+  const storedMain = useRef<{ file: string; blob: Promise<Blob | null> } | null>(null);
+  const [playingSrc, setPlayingSrc] = useState<string | null>(null);
   useEffect(() => {
     if (phase !== 'idle') return;
-    for (const id of EFFECT_IDS) {
-      void loadFile(`${id}-${videoQuality}.mp4`, false).catch(() => {});
-      void loadFile(`${id}-${videoQuality}-idle.mp4`, false).catch(() => {});
-    }
-  }, [phase, loadFile, videoQuality]);
-  // the idle loop keeps its source while it plays after a draw
-  const idleSrc = useRef('');
-  if (phase !== 'result' || !idleSrc.current) {
-    const file = `${active}-${videoQuality}-idle.mp4`;
-    idleSrc.current = clipUrls[file] || clipUrl(file);
-  }
+    const file = nextConcrete && `${nextConcrete}-${videoQuality}.mp4`;
+    storedMain.current = file ? { file, blob: storedClip(file) } : null;
+  }, [nextConcrete, phase, videoQuality]);
+  useEffect(() => {
+    if (!playingSrc) return;
+    const video = videoRefs.current[active];
+    if (video) return () => releaseClip(video, playingSrc);
+  }, [active, playingSrc]);
+
+  // The clip and reveal finish in either order. Select one source for the ending loop after both.
+  const loopFile = phase === 'result' && mainClipEnded && plan ? `${plan.effect}-${videoQuality}-idle.mp4` : null;
+  useEffect(() => {
+    const idleVideo = idleVideoRef.current;
+    if (!loopFile || !idleVideo) return;
+    let cancelled = false;
+    let src: string | undefined;
+    void withTimeout(storedClip(loopFile), 3000).catch(() => null).then((blob) => {
+      if (cancelled) return;
+      src = blob ? URL.createObjectURL(blob) : clipUrl(loopFile);
+      idleVideo.src = src;
+      void idleVideo.play().catch(() => {});
+    });
+    return () => {
+      cancelled = true;
+      if (src) releaseClip(idleVideo, src);
+    };
+  }, [loopFile]);
 
   const spin = useCallback(async () => {
     if (phaseRef.current !== 'idle') return;
+    const run: Playback = { clipAbort: new AbortController() };
+    playback.current = run;
     setPhase('loading');
     traceStart(overlay.current);
     traceMark('spin');
     if (pickSaving.current) await pickSaving.current;
+    if (playback.current !== run) return;
     let p: DrawPlan;
     try {
       const res = await fetch('/api/draw', { method: 'POST' });
       const body = await res.json();
+      if (playback.current !== run) return;
       if (!res.ok) throw new Error(body.error || 'Không quay được.');
       p = body;
       traceMark(`draw:${p.effect}`);
     } catch (error) {
+      if (playback.current !== run) return;
+      playback.current = null;
+      sendPerf(overlay.current);
       flash((error as Error).message || 'Không quay được.');
       setPhase('idle');
       return;
@@ -273,57 +297,74 @@ export default function LotteryPage() {
       const engine = overlay.current;
       const video = videoRefs.current[p.effect];
       if (!engine || !video) throw new Error('Effect unavailable');
-      let data = effects.current[p.effect];
-      if (!data) {
-        const response = await fetch(`/effects/${p.effect}.json?v=${ASSET_V}`);
+      run.video = video;
+      const tracking = effects.current[p.effect] || fetch(`/effects/${p.effect}.json?v=${ASSET_V}`).then(async (response) => {
         if (!response.ok) throw new Error('Effect unavailable');
-        data = effects.current[p.effect] = await response.json();
-      }
-      await loadCanvasFonts();
-      traceMark('fonts');
-      if (p.winners.length === 1) await loadWinnerCardAssets();
-      traceMark('cardAssets');
+        return effects.current[p.effect] = await response.json() as EffectData;
+      });
+      const artwork = p.winners.length === 1 ? loadWinnerCardAssets() : null;
+      const [data] = await withTimeout(Promise.all([tracking, loadCanvasFonts(), artwork]), 10000);
+      if (playback.current !== run) return;
+      traceMark('assets');
       // play from memory: wait for the whole clip (if it does not arrive in time, stream it as before)
-      const url = await Promise.race([loadClip(p.effect).catch(() => null), wait(30000).then(() => null)]);
-      traceMark(url ? 'clip:blob' : 'clip:stream');
-      if (url) {
-        for (let i = 0; i < 120 && video.src !== url; i++) await wait(16);
-        if (video.readyState < 3) await Promise.race([new Promise((r) => video.addEventListener('canplay', r, { once: true })), wait(3000)]);
-      }
+      const file = `${p.effect}-${videoQuality}.mp4`;
+      const stored = storedMain.current?.file === file ? storedMain.current.blob : storedClip(file);
+      storedMain.current = null;
+      const whole = stored.then((hit) => hit ?? downloadClip(file, run.clipAbort.signal));
+      const blob = await withTimeout(whole, 30000).catch(() => null);
+      run.clipAbort.abort();
+      if (playback.current !== run) return;
+      traceMark(blob ? 'clip:blob' : 'clip:stream');
+      const src = blob ? URL.createObjectURL(blob) : clipUrl(file);
+      flushSync(() => { setActive(p.effect); setPlayingSrc(src); });
       traceMark(`ready:${video.readyState}`);
       engine.setup(data, p, show?.settings.title || '', Boolean(show?.settings.hideWinnerName));
       traceMark('setup');
-      engine.attach(video);
-      engine.onReveal = p.winners.length === 1 ? reveal : undefined;
       video.currentTime = 0;
       video.muted = muted;
-      try {
-        await video.play();
-      } catch {
+      await withTimeout(video.play().catch((error) => {
+        if (playback.current !== run || error?.name !== 'NotAllowedError' || video.muted) throw error;
         video.muted = true;
         setMuted(true);
-        await video.play();
-      }
-      playingSrc.current = video.src;
+        return video.play();
+      }), 8000);
+      if (playback.current !== run) return;
+      const finishClip = () => {
+        if (playback.current !== run || !run.finishClip) return;
+        run.finishClip = undefined;
+        video.pause();
+        setMainClipEnded(true);
+        sendPerf(engine);
+        if (p.winners.length > 1) reveal();
+      };
+      run.finishClip = finishClip;
       traceMark('playing');
-      engine.perfStart({ effect: p.effect, winners: p.winners.length, source: video.src.startsWith('blob:') ? 'package' : 'stream', page: 'lottery' });
       setPhase('playing');
+      engine.start(video, (needsWinnerList) => {
+        if (playback.current !== run) return;
+        if (needsWinnerList) revealWithoutEffect();
+        else reveal();
+      }, finishClip);
+      engine.perfStart({ effect: p.effect, winners: p.winners.length, source: video.src.startsWith('blob:') ? 'package' : 'stream', page: 'lottery' });
+      if (video.ended) finishClip();
     } catch {
-      revealWithoutEffect();
+      if (playback.current === run) revealWithoutEffect();
     }
-  }, [show, muted, refresh, reveal, revealWithoutEffect, loadClip]);
+  }, [show, muted, refresh, reveal, revealWithoutEffect, videoQuality]);
 
   const next = useCallback(() => {
     if (absentPending.current) return;
     if (phaseRef.current !== 'result' && phaseRef.current !== 'playing') return;
     if (phaseRef.current === 'playing' && !revealed) return;
+    playback.current = null;
     // Rewind every clip so none keeps its last frame (e.g. the previous draw's ending) around for the next spin.
     Object.values(videoRefs.current).forEach((v) => { if (v) { v.pause(); v.currentTime = 0; } });
     idleVideoRef.current?.pause();
+    setMainClipEnded(false);
     setIdleLoopPlaying(false);
     sendPerf(overlay.current);
     overlay.current?.clear();
-    playingSrc.current = null;
+    setPlayingSrc(null);
     setPlan(null);
     setRevealed(false);
     setEffectFailed(false);
@@ -358,8 +399,7 @@ export default function LotteryPage() {
   const skip = useCallback(() => {
     if (phaseRef.current !== 'playing' || !plan) return;
     const d = effects.current[plan.effect];
-    const v = videoRefs.current[plan.effect];
-    if (v && d && v.currentTime < d.vortex - 0.6) v.currentTime = d.vortex - 0.6;
+    if (d) overlay.current?.skipTo(d.vortex - 0.6);
   }, [plan]);
 
   const absent = async (winner: Winner) => {
@@ -422,28 +462,24 @@ export default function LotteryPage() {
             key={id}
             ref={(el) => { videoRefs.current[id] = el; }}
             className={`fx-video${active === id && (phase === 'playing' || phase === 'result') ? ' on' : ''}`}
-            src={active !== id ? undefined : (phase === 'playing' || phase === 'result') && playingSrc.current || clipUrls[`${id}-${videoQuality}.mp4`] || clipUrl(`${id}-${videoQuality}.mp4`)}
+            src={active === id && playingSrc ? playingSrc : undefined}
             preload="auto"
             playsInline
-            onError={() => {
-              if (phaseRef.current === 'playing' && active === id) revealWithoutEffect();
+            onError={(event) => {
+              const run = playback.current;
+              if (run?.video !== event.currentTarget || !event.currentTarget.error) return;
+              if (phaseRef.current === 'playing') revealWithoutEffect();
+              else if (phaseRef.current === 'result') run.finishClip?.();
             }}
-            onEnded={() => {
-              if (active !== id) return;
-              sendPerf(overlay.current);
-              if (groupDraw && phaseRef.current === 'playing') reveal();
-              if (phaseRef.current !== 'result') return;
-              const idleVideo = idleVideoRef.current;
-              if (!idleVideo) return;
-              idleVideo.currentTime = 0;
-              void idleVideo.play().catch(() => {});
+            onEnded={(event) => {
+              const run = playback.current;
+              if (run?.video === event.currentTarget && event.currentTarget.ended) run.finishClip?.();
             }}
           />
         ))}
         <video
           ref={idleVideoRef}
           className={`fx-video idle-loop${idleLoopPlaying && phase !== 'idle' ? ' on' : ''}`}
-          src={phase === 'result' ? idleSrc.current : undefined}
           preload="auto"
           playsInline
           muted
@@ -491,12 +527,16 @@ export default function LotteryPage() {
           <ol className={`batch-winner-list${plan.winners.length > 6 ? ' batch-winner-list-wide' : ''}`} role="list" tabIndex={0} aria-label="Danh sách người trúng">
             {plan.winners.map((winner, index) => {
               const isAbsent = absentIds.includes(winner.drawId);
-              const details = [winner.englishName, winner.department].filter(Boolean).join(' · ');
-              return <li key={winner.drawId}>
+              const department = winner.department?.trim();
+              // the department shows first on every row; the names follow once every department is up
+              return <li key={winner.drawId} style={{ '--i': index, '--n': plan.winners.length } as CSSProperties}>
                 <span className="batch-winner-number" aria-hidden="true">{String(index + 1).padStart(2, '0')}</span>
                 <div className="batch-winner-identity">
-                  <strong>{winner.name}</strong>
-                  {details && <small>{details}</small>}
+                  <span className="batch-winner-dept">{department || '—'}</span>
+                  <span className="batch-winner-name">
+                    <strong>{winner.name}</strong>
+                    {winner.englishName && <small>{winner.englishName}</small>}
+                  </span>
                 </div>
                 {isAbsent ? <span className="batch-winner-absent">Đã báo vắng</span> :
                   <button type="button" className="btn ghost small batch-winner-action" aria-label={`Báo vắng ${winner.name}`} disabled={markingAbsent} onClick={() => absent(winner)}>Vắng mặt</button>}

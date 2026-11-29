@@ -59,9 +59,8 @@ export function dogWinnerCard(o, scale = 1) {
     x.fillStyle = color; x.fillText(String(value), 790, y);
   }
   x.shadowColor = '#000'; x.shadowBlur = 8;
-  text('FROST HOUND', 315, 14, '#94d9f4', 600);
-  text(o.name, 376, 57, '#eafaff', 800);
-  text(o.vietnameseName, 430, 25);
+  text(o.name, 376, 64, '#eafaff', 800);
+  text(o.vietnameseName, 430, 30);
   const words = String(o.description || '').trim().split(/\s+/).filter(Boolean);
   let lines = [], size = 22;
   do {
@@ -76,7 +75,7 @@ export function dogWinnerCard(o, scale = 1) {
     if (lines.length <= 2 && lines.every(line => x.measureText(line).width <= 600)) break;
   } while (--size > 1);
   lines.forEach((line, i) => text(line, 477 + (i - (lines.length - 1) / 2) * 26, size, '#d3ecfa', 600));
-  text(o.info, 526, 16, '#8ac7e9', 600);
+  text(o.info, 526, 22, '#8ac7e9', 600);
   // The static card keeps only the solid frame; the water itself is drawn live by dogForeground.
   const [canvas, cx] = layer();
   cx.drawImage(frame, 0, 0, W, H);

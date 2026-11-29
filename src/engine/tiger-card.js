@@ -167,8 +167,7 @@ export function tigerWinnerCard(o, scale = 1) {
     x.fillStyle = color; x.fillText(String(value), CX, y);
   }
   x.shadowColor = '#000000d8'; x.shadowBlur = 10;
-  text('HỎA HỔ', 232, 22, '#f2c46b'); text('CRIMSON TIGER · SOVEREIGN', 259, 11, '#d6955a', 440, 600);
-  text(o.name, 309, 56, '#fff1ce', 440, 800); text(o.vietnameseName, 358, 25, '#edc77b');
+  text(o.name, 309, 63, '#fff1ce', 440, 800); text(o.vietnameseName, 358, 30, '#edc77b');
   const words = String(o.description || '').trim().split(/\s+/).filter(Boolean); let lines = [], size = 22;
   do {
     lines = []; let line = ''; x.font = `600 ${size}px "Be Vietnam Pro", sans-serif`;
@@ -177,7 +176,7 @@ export function tigerWinnerCard(o, scale = 1) {
     if (lines.length <= 2 && lines.every(v => x.measureText(v).width <= 420)) break; size--;
   } while (size > 1);
   lines.forEach((v, i) => text(v, 401 + (i - (lines.length - 1) / 2) * 25, size, '#fff1ce', 420, 600));
-  text(o.info, 446, 17, '#edc77b', 420, 600);
+  text(o.info, 446, 24, '#edc77b', 420, 600);
   x.shadowBlur = 0;
   return { canvas, w: TIGER_W, h: TIGER_H };
 }

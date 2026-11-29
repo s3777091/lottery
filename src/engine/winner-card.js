@@ -164,6 +164,8 @@ function goldBreakout(x,time=0, floatingOnly=false){
 }
 /** @returns {{canvas: HTMLCanvasElement, w: number, h: number}} */
 export function winnerCard(o,scale=1){
+ // the card shows only the English name, the Vietnamese name and the department: no title, edition or description
+ o={...o,description:''};
  if(o.tier==='dog')return dogWinnerCard(o,scale);
  if(o.tier==='ox')return oxWinnerCard(o,scale);
  if(o.tier==='monkey')return monkeyWinnerCard(o,scale);
@@ -180,16 +182,11 @@ export function winnerCard(o,scale=1){
  // Different placement and hierarchy for each edition, not a shared recolored template.
  const layouts=[{cx:660,ny:220,vy:296,dy:354,iy:439,mw:690},{cx:550,ny:254,vy:324,dy:382,iy:449,mw:780},{cx:560,ny:258,vy:325,dy:396,iy:452,mw:720},{cx:550,ny:217,vy:286,dy:345,iy:413,mw:650},{cx:550,ny:234,vy:305,dy:351,iy:447,mw:500}];
  const l=layouts[rank];
- if(rank===0){text(st.edition,640,80,21,edge,600);text(st.rarity,166,414,24,light,160);}
- if(rank===1){text(st.edition,550,147,20,'#ffe3a0');text(st.rarity,550,185,13,'#e5c987');}
- if(rank===2){text(st.edition,260,119,22,light,330);text(st.rarity,910,87,25,'#201130',180);}
- if(rank===3){text(st.edition,550,112,22,'#ffe3a1');text(st.rarity,550,150,13,'#e3c07a');}
- if(rank===4){text(st.edition,550,127,19,edge);text(st.rarity,550,190,18,edge);}
- text(o.name,l.cx,l.ny,rank===4?56:64,ink,l.mw,800);
- text(o.vietnameseName,l.cx,l.vy,27,rank===3?'#f2d78f':edge,l.mw);
+ text(o.name,l.cx,l.ny,rank===4?63:72,ink,l.mw,800);
+ text(o.vietnameseName,l.cx,l.vy,32,rank===3?'#f2d78f':edge,l.mw);
  const value=String(o.description||'').trim();let lines=[],size=24;
  if(value){do{lines=[];let line='';x.font='600 '+size+'px "Be Vietnam Pro", sans-serif';for(const word of value.split(/\s+/)){const next=line?line+' '+word:word;if(line&&x.measureText(next).width>l.mw-40){lines.push(line);line=word;}else line=next;}if(line)lines.push(line);if(lines.length<=2&&lines.every(v=>x.measureText(v).width<=l.mw-40))break;size--;}while(size>1);lines.forEach((v,i)=>text(v,l.cx,l.dy+(i-(lines.length-1)/2)*28,size,ink,l.mw-40,600));}
- text(o.info,l.cx,l.iy,20,rank===3?'#fff0b4':light,l.mw,600);
+ text(o.info,l.cx,l.iy,28,rank===3?'#fff0b4':light,l.mw,600);
  if(breakout){goldBreakout(x);}
  // Abstract gold calligraphy and flame mane sit above the frame; the center stays open.
  if(horse){

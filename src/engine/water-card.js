@@ -29,10 +29,10 @@ function pond(x){
 function lettering(x,o){
  x.shadowColor='#000d17';x.shadowBlur=10;
  function text(value,cy,size,color,maxWidth=640){if(!value)return;x.textAlign='center';x.textBaseline='middle';do{x.font='700 '+size+'px "Be Vietnam Pro", sans-serif';if(x.measureText(String(value)).width<=maxWidth)break;size--;}while(size>1);x.fillStyle=color;x.fillText(String(value),550,cy);}
- text('TIDAL GOAT',111,21,'#aeedff');text('MYTHIC',150,12,'#7bc5d7');text(o.name,218,62,'#efffff');text(o.vietnameseName,287,27,'#8fe9f2');
+ text(o.name,218,69,'#efffff');text(o.vietnameseName,287,32,'#8fe9f2');
  const value=String(o.description||'').trim();let size=24,lines=[];
  if(value){do{lines=[];let line='';x.font='700 '+size+'px "Be Vietnam Pro", sans-serif';for(const word of value.split(/\s+/)){const next=line?line+' '+word:word;if(line&&x.measureText(next).width>600){lines.push(line);line=word;}else line=next;}if(line)lines.push(line);if(lines.length<=2&&lines.every(v=>x.measureText(v).width<=600))break;size--;}while(size>1);lines.forEach((v,i)=>text(v,346+(i-(lines.length-1)/2)*29,size,'#dbf8ff',600));}
- text(o.info,411,20,'#c8edfa');
+ text(o.info,411,28,'#c8edfa');
 }
 /** @returns {{canvas: HTMLCanvasElement, w: number, h: number}} */
 export function waterWinnerCard(o,scale=1){
