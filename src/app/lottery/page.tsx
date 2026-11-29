@@ -8,6 +8,7 @@ import { EFFECT_IDS, SINGLE_DRAW_CHOICES, plannedEffect, plannedWinnerCount } fr
 import { loadWinnerCardAssets } from '@/engine/winner-card';
 import { loadCanvasFonts } from '@/engine/fonts';
 import { ASSET_V, clipUrl, fetchClip, storedClip } from '@/lib/clips';
+import { QUALITY_KEY, machineQuality } from '@/lib/quality';
 
 type Phase = 'idle' | 'loading' | 'playing' | 'result';
 type Pick = EffectId | 'random' | null;
@@ -105,10 +106,19 @@ export default function LotteryPage() {
   const qualityRef = useRef<VideoQuality>('2k');
   useEffect(() => {
     if (phase !== 'idle' || !show) return;
-    qualityRef.current = show.settings.videoQuality || '2k';
+    qualityRef.current = machineQuality() || show.settings.videoQuality || '2k';
     setVideoQuality(qualityRef.current);
   }, [show, phase]);
   useEffect(() => { window.dispatchEvent(new Event('resize')); }, [videoQuality]);
+  // the quality chosen for this machine in Admin (another tab) applies at once while idle
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      const q = e.key === QUALITY_KEY ? machineQuality() : null;
+      if (q && phaseRef.current === 'idle') { qualityRef.current = q; setVideoQuality(q); }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
 
   /* ---------- effect for the next draw ---------- */
   // Optimistic copy of settings.nextEffect while the PUT is in flight; spin() waits for it.

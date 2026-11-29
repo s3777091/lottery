@@ -4,9 +4,10 @@ import CardPreview from './card-preview';
 import { departmentChances, rebalanceDepartment } from '@/lib/eligibility';
 import { DesktopIcon, ExitIcon, EyeClosedIcon, EyeOpenIcon, PlusIcon, ResetIcon, TrashIcon } from '@radix-ui/react-icons';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import type { EffectId, EffectMode, EffectPlanEntry, ListMode, Settings, Person, State } from '@/lib/types';
-import { LIST_LABEL, LIST_MODES, EFFECT_LABEL, SINGLE_DRAW_CHOICES, TIERS, isWinnerCount, plannedEffect, plannedWinnerCount } from '@/lib/types';
+import type { EffectId, EffectMode, EffectPlanEntry, ListMode, Settings, Person, State, VideoQuality } from '@/lib/types';
+import { LIST_LABEL, LIST_MODES, EFFECT_LABEL, SINGLE_DRAW_CHOICES, TIERS, VIDEO_QUALITIES, VIDEO_QUALITY_LABEL, isWinnerCount, plannedEffect, plannedWinnerCount } from '@/lib/types';
 import { clearPackage, clipFiles, downloadPackage, packageStatus, type PackageStatus } from '@/lib/clips';
+import { machineQuality, setMachineQuality } from '@/lib/quality';
 import { guessNameColumn, guessEnglishNameColumn, guessDepartmentColumn, parseFile, type Table } from '@/lib/parse';
 
 type Tab = 'people' | 'prizes' | 'results' | 'show';
@@ -350,7 +351,7 @@ function ShowTab({ state, onChange, say }: { state: State; onChange: (s: State) 
           </table>
           <button className="btn ghost small" onClick={() => setSettings({ ...settings, departmentWeights: {} })}>Cân bằng giữa các đội</button>
         </fieldset>
-        <EffectPackage quality={settings.videoQuality || '2k'} />
+        <EffectPackage fallback={settings.videoQuality || '2k'} />
         <label className="field"><span>Tiêu đề</span><input value={settings.title} onChange={(e) => setSettings({ ...settings, title: e.target.value })} /></label>
         <label className="field"><span>Dòng phụ</span><input value={settings.subtitle} onChange={(e) => setSettings({ ...settings, subtitle: e.target.value })} /></label>
         <label className="field"><span>Hiệu ứng mặc định (dùng cho lượt không chọn riêng)</span>
@@ -390,7 +391,13 @@ const MB = (b: number) => `${Math.round(b / 1048576).toLocaleString('vi-VN')} MB
 
 // Downloads every effect clip once into this browser, so the show plays them from disk instead of
 // streaming them over the venue network (which stutters whenever the network dips).
-function EffectPackage({ quality }: { quality: Settings['videoQuality'] }) {
+// Each machine picks the clips it plays: 2K, or 1080p for a weak machine. The choice and the package
+// both live in this browser, so the show page on this machine follows them.
+const PACKAGE_SIZE: Record<VideoQuality, string> = { '2k': 'khoảng 300 MB', '1080p': 'khoảng 160 MB' };
+function EffectPackage({ fallback }: { fallback: VideoQuality }) {
+  const [quality, setQuality] = useState<VideoQuality>(fallback);
+  useEffect(() => { setQuality(machineQuality() || fallback); }, [fallback]);
+  const choose = (q: VideoQuality) => { setMachineQuality(q); setQuality(q); };
   const [status, setStatus] = useState<PackageStatus | null>(null);
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const [error, setError] = useState('');
@@ -412,7 +419,15 @@ function EffectPackage({ quality }: { quality: Settings['videoQuality'] }) {
   return (
     <fieldset className="department-settings effect-package">
       <legend>Gói hiệu ứng trên máy này</legend>
-      <p className="muted small">Tải trước toàn bộ video hiệu ứng ({clipFiles(quality).length} file, khoảng 300 MB) về trình duyệt của máy trình chiếu. Khi quay, video chạy thẳng từ máy nên không bị giật vì mạng. Mỗi máy trình chiếu tải một lần; tải lại trang vẫn giữ.</p>
+      <p className="muted small">Chọn chất lượng video cho máy này rồi tải trước toàn bộ video hiệu ứng về trình duyệt. Khi quay, video chạy thẳng từ máy nên không bị giật vì mạng. Máy yếu nên chọn 1080p. Mỗi máy chọn và tải một lần; tải lại trang vẫn giữ.</p>
+      <div className="row quality-pick" role="radiogroup" aria-label="Chất lượng video trên máy này">
+        {VIDEO_QUALITIES.map((q) => (
+          <label key={q} className="check">
+            <input type="radio" name="video-quality" checked={quality === q} disabled={Boolean(progress)} onChange={() => choose(q)} />
+            <span>{VIDEO_QUALITY_LABEL[q]} · {clipFiles(q).length} file, {PACKAGE_SIZE[q]}</span>
+          </label>
+        ))}
+      </div>
       <p className="small">{status ? (ready ? `Đã tải đủ ${status.total}/${status.total} file (${MB(status.bytes)}).` : `Đã có ${status.stored}/${status.total} file.`) : 'Đang kiểm tra...'}</p>
       {progress && <div className="pkg-bar" role="progressbar" aria-valuenow={progress.total ? Math.round((progress.done / progress.total) * 100) : 0}>
         <i style={{ width: `${progress.total ? (progress.done / progress.total) * 100 : 0}%` }} />
@@ -420,7 +435,7 @@ function EffectPackage({ quality }: { quality: Settings['videoQuality'] }) {
       </div>}
       {error && <p className="warn small">{error}</p>}
       <div className="row">
-        <button type="button" className="btn gold small" disabled={Boolean(progress) || Boolean(ready)} onClick={download}>{ready ? 'Đã tải đủ' : status?.stored ? 'Tải phần còn thiếu' : 'Tải gói hiệu ứng'}</button>
+        <button type="button" className="btn gold small" disabled={Boolean(progress) || Boolean(ready)} onClick={download}>{ready ? `Đã tải đủ gói ${quality === '2k' ? '2K' : '1080p'}` : status?.stored ? 'Tải phần còn thiếu' : `Tải gói ${quality === '2k' ? '2K' : '1080p'}`}</button>
         {Boolean(status?.stored) && !progress && <button type="button" className="btn ghost small" onClick={async () => { await clearPackage(); refresh(); }}>Xoá gói trên máy này</button>}
       </div>
     </fieldset>

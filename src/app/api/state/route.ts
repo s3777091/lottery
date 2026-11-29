@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { load, save, setMode, showState, stateTag, withLock } from '@/lib/store';
 import type { Person, Settings, State } from '@/lib/types';
-import { EFFECT_LABEL, isListMode, isSingleDrawChoice, isWinnerCount } from '@/lib/types';
+import { EFFECT_LABEL, isListMode, isSingleDrawChoice, isVideoQuality, isWinnerCount } from '@/lib/types';
 import { departmentKey } from '@/lib/eligibility';
 import { requestUser } from '@/lib/auth';
 import { audit } from '@/lib/db';
@@ -28,8 +28,8 @@ export async function PUT(req: Request) {
     await audit(requestUser(req), `mode:${mode}`);
     return NextResponse.json(next);
   }
-  if (body.settings?.videoQuality !== undefined && body.settings.videoQuality !== '2k') {
-    return NextResponse.json({ error: 'Chất lượng video chỉ hỗ trợ 2K.' }, { status: 400 });
+  if (body.settings?.videoQuality !== undefined && !isVideoQuality(body.settings.videoQuality)) {
+    return NextResponse.json({ error: 'Chất lượng video không hợp lệ.' }, { status: 400 });
   }
   if (body.settings?.departmentWeights !== undefined) {
     const weights = body.settings.departmentWeights;

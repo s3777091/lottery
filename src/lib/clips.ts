@@ -5,7 +5,7 @@ import { EFFECT_IDS, type VideoQuality } from './types';
 
 // Part of every /videos and /effects URL, which production serves as immutable: bump it whenever a clip,
 // idle loop, poster or tracking file is re-rendered, or projectors keep playing the cached copy.
-export const ASSET_V = '14';
+export const ASSET_V = '15';
 
 const CACHE = 'lottery-clips';
 

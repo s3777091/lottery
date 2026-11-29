@@ -23,8 +23,14 @@ export interface Winner {
   time: number;
 }
 
-// Only 2K clips are shipped; the field stays so existing state.json files remain valid.
-export type VideoQuality = '2k';
+// Each effect clip exists in two encodings; the admin picks which one the show plays (default 2K).
+export type VideoQuality = '2k' | '1080p';
+export const VIDEO_QUALITIES: VideoQuality[] = ['2k', '1080p'];
+export const VIDEO_QUALITY_LABEL: Record<VideoQuality, string> = {
+  '2k': '2K (2560×1440) – nét nhất',
+  '1080p': '1080p (1920×1080) – nhẹ hơn, cho máy yếu',
+};
+export const isVideoQuality = (v: unknown): v is VideoQuality => VIDEO_QUALITIES.includes(v as VideoQuality);
 
 export interface Settings {
   videoQuality: VideoQuality;

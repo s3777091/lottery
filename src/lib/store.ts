@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import type { Command, Dataset, DrawPlan, EffectId, ListMode, Person, Settings, ShowState, State, Winner } from './types';
-import { EFFECT_IDS, LIST_MODES, TIERS, plannedEffect, plannedWinnerCount } from './types';
+import { EFFECT_IDS, LIST_MODES, TIERS, isVideoQuality, plannedEffect, plannedWinnerCount } from './types';
 import { eligiblePeople, selectWinner } from './eligibility';
 import { query, transaction, dbEnabled } from './db';
 
@@ -69,7 +69,7 @@ function normalizeDoc(raw: Record<string, unknown> | null): Doc {
   // Files written before the test/real split hold a single flat list: it becomes the test list.
   const lists = (raw.lists as Doc['lists'] | undefined) || { test: raw as Partial<Dataset> as Dataset, real: emptyDataset() };
   const settings = omit({ ...defaultSettings(), ...((raw.settings as Settings) || {}) }, LEGACY_SETTINGS_KEYS);
-  settings.videoQuality = '2k';
+  if (!isVideoQuality(settings.videoQuality)) settings.videoQuality = '2k';
   return {
     version: Number(raw.version) || 1,
     mode: raw.mode === 'real' ? 'real' : 'test',
