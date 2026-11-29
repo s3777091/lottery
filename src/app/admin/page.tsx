@@ -5,7 +5,7 @@ import { departmentChances, rebalanceDepartment } from '@/lib/eligibility';
 import { DesktopIcon, ExitIcon, EyeClosedIcon, EyeOpenIcon, PlusIcon, ResetIcon, TrashIcon } from '@radix-ui/react-icons';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { EffectId, EffectMode, EffectPlanEntry, ListMode, Settings, Person, State, VideoQuality } from '@/lib/types';
-import { LIST_LABEL, LIST_MODES, EFFECT_LABEL, SINGLE_DRAW_CHOICES, TIERS, VIDEO_QUALITIES, VIDEO_QUALITY_LABEL, isWinnerCount, plannedEffect, plannedWinnerCount } from '@/lib/types';
+import { LIST_LABEL, LIST_MODES, EFFECT_LABEL, SINGLE_DRAW_CHOICES, TIERS, VIDEO_QUALITIES, isWinnerCount, plannedEffect, plannedWinnerCount } from '@/lib/types';
 import { clearPackage, clipFiles, downloadPackage, packageStatus, type PackageStatus } from '@/lib/clips';
 import { machineQuality, setMachineQuality } from '@/lib/quality';
 import { guessNameColumn, guessEnglishNameColumn, guessDepartmentColumn, parseFile, type Table } from '@/lib/parse';
@@ -394,6 +394,8 @@ const MB = (b: number) => `${Math.round(b / 1048576).toLocaleString('vi-VN')} MB
 // Each machine picks the clips it plays: 2K, or 1080p for a weak machine. The choice and the package
 // both live in this browser, so the show page on this machine follows them.
 const PACKAGE_SIZE: Record<VideoQuality, string> = { '2k': 'khoảng 300 MB', '1080p': 'khoảng 160 MB' };
+const QUALITY_NAME: Record<VideoQuality, string> = { '2k': '2K', '1080p': '1080p' };
+const QUALITY_DETAIL: Record<VideoQuality, string> = { '2k': '2560×1440 · nét nhất', '1080p': '1920×1080 · nhẹ hơn' };
 function EffectPackage({ fallback }: { fallback: VideoQuality }) {
   const [quality, setQuality] = useState<VideoQuality>(fallback);
   useEffect(() => { setQuality(machineQuality() || fallback); }, [fallback]);
@@ -416,27 +418,46 @@ function EffectPackage({ fallback }: { fallback: VideoQuality }) {
       refresh();
     }
   };
+  const name = QUALITY_NAME[quality];
+  const pkgState = progress ? 'busy' : !status ? 'checking' : ready ? 'ready' : status.stored ? 'partial' : 'empty';
+  const statusText = progress ? 'Đang tải...'
+    : !status ? 'Đang kiểm tra...'
+    : ready ? `Sẵn sàng · ${status.total}/${status.total} file (${MB(status.bytes)})`
+    : status.stored ? `Đã tải ${status.stored}/${status.total} file · còn thiếu ${status.total - status.stored}`
+    : `Chưa tải · 0/${status.total} file`;
+  const percent = progress ? (progress.total ? (progress.done / progress.total) * 100 : 0)
+    : status?.total ? (status.stored / status.total) * 100 : 0;
   return (
     <fieldset className="department-settings effect-package">
       <legend>Gói hiệu ứng trên máy này</legend>
-      <p className="muted small">Chọn chất lượng video cho máy này rồi tải trước toàn bộ video hiệu ứng về trình duyệt. Khi quay, video chạy thẳng từ máy nên không bị giật vì mạng. Máy yếu nên chọn 1080p. Mỗi máy chọn và tải một lần; tải lại trang vẫn giữ.</p>
-      <div className="row quality-pick" role="radiogroup" aria-label="Chất lượng video trên máy này">
+      <p className="muted small pkg-intro">Tải trước video hiệu ứng về trình duyệt để khi quay video chạy từ máy, không giật vì mạng. Mỗi máy chỉ cần tải một lần.</p>
+      <div className="pkg-options" role="radiogroup" aria-label="Chất lượng video trên máy này">
         {VIDEO_QUALITIES.map((q) => (
-          <label key={q} className="check">
+          <label key={q} className={`pkg-option${quality === q ? ' selected' : ''}${progress ? ' disabled' : ''}`}>
             <input type="radio" name="video-quality" checked={quality === q} disabled={Boolean(progress)} onChange={() => choose(q)} />
-            <span>{VIDEO_QUALITY_LABEL[q]} · {clipFiles(q).length} file, {PACKAGE_SIZE[q]}</span>
+            <span className="pkg-option-head">
+              <strong>{QUALITY_NAME[q]}</strong>
+              {q === '1080p' && <em>Cho máy yếu</em>}
+            </span>
+            <span className="pkg-option-detail">{QUALITY_DETAIL[q]}</span>
+            <span className="pkg-option-meta">{clipFiles(q).length} file · {PACKAGE_SIZE[q]}</span>
           </label>
         ))}
       </div>
-      <p className="small">{status ? (ready ? `Đã tải đủ ${status.total}/${status.total} file (${MB(status.bytes)}).` : `Đã có ${status.stored}/${status.total} file.`) : 'Đang kiểm tra...'}</p>
-      {progress && <div className="pkg-bar" role="progressbar" aria-valuenow={progress.total ? Math.round((progress.done / progress.total) * 100) : 0}>
-        <i style={{ width: `${progress.total ? (progress.done / progress.total) * 100 : 0}%` }} />
-        <span>{progress.total ? `${MB(progress.done)} / ${MB(progress.total)}` : 'Đang chuẩn bị...'}</span>
-      </div>}
-      {error && <p className="warn small">{error}</p>}
-      <div className="row">
-        <button type="button" className="btn gold small" disabled={Boolean(progress) || Boolean(ready)} onClick={download}>{ready ? `Đã tải đủ gói ${quality === '2k' ? '2K' : '1080p'}` : status?.stored ? 'Tải phần còn thiếu' : `Tải gói ${quality === '2k' ? '2K' : '1080p'}`}</button>
-        {Boolean(status?.stored) && !progress && <button type="button" className="btn ghost small" onClick={async () => { await clearPackage(); refresh(); }}>Xoá gói trên máy này</button>}
+      <div className={`pkg-status pkg-${pkgState}`}>
+        <div className="pkg-status-text">
+          <span className="pkg-dot" aria-hidden="true" />
+          <span aria-live="polite">{statusText}</span>
+        </div>
+        <div className="pkg-bar" role="progressbar" aria-label={`Gói ${name}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(percent)}>
+          <i style={{ width: `${percent}%` }} />
+          {progress && <span>{progress.total ? `${MB(progress.done)} / ${MB(progress.total)}` : 'Đang chuẩn bị...'}</span>}
+        </div>
+        {error && <p className="warn small">{error}</p>}
+        <div className="pkg-actions">
+          {Boolean(status?.stored) && !progress && <button type="button" className="btn ghost small" onClick={async () => { await clearPackage(); refresh(); }}>Xoá gói</button>}
+          <button type="button" className="btn gold small" disabled={Boolean(progress) || Boolean(ready)} onClick={download}>{ready ? `Đã tải đủ gói ${name}` : status?.stored ? 'Tải phần còn thiếu' : `Tải gói ${name}`}</button>
+        </div>
       </div>
     </fieldset>
   );
