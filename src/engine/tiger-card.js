@@ -11,7 +11,7 @@ let frame, art, emitters = [], hull = null, outline = [], glow, wisps, pending;
 export function loadTigerCardAssets() {
   if (!pending) pending = new Promise(resolve => {
     const image = new Image();
-    image.onload = () => { frame = image; try { emitters = findEmitters(image); hull = findHull(image); outline = findOutline(image); art = armour(image); } catch { emitters = []; } resolve(); };
+    image.onload = () => { frame = image; try { emitters = findEmitters(image); hull = findHull(image); outline = findOutline(image); art = armour(image); splitHead(); } catch { emitters = []; } resolve(); };
     image.onerror = () => { pending = undefined; resolve(); };
     image.src = '/brand/tiger-cloisonne-head-v9.webp';
   });
@@ -153,14 +153,15 @@ function lacquer(x) {
   const veil = x.createRadialGradient(CX, 345, 40, CX, 345, 290); veil.addColorStop(0, '#1a0404e6'); veil.addColorStop(.6, '#1a0404a0'); veil.addColorStop(1, '#1a040400');
   x.save(); x.translate(CX, 345); x.scale(1, .62); x.translate(-CX, -345); x.fillStyle = veil; x.fillRect(0, 0, 1360, 740); x.restore();
 }
-/** @returns {{canvas: HTMLCanvasElement, w: number, h: number}} */
+/** @returns {{canvas: HTMLCanvasElement, w: number, h: number, heat?: HTMLCanvasElement}} */
 export function tigerWinnerCard(o, scale = 1) {
   const canvas = document.createElement('canvas'); canvas.width = Math.round(TIGER_W * scale); canvas.height = Math.round(TIGER_H * scale);
   const x = canvas.getContext('2d'); x.scale(scale, scale); x.translate(OX, OY);
   panel(x);
   x.save(); x.clip(); lacquer(x);
   x.restore();
-  drawFrame(x);
+  // live: the show animates the head itself (tigerEffect with an age), so the card carries the frame without it
+  drawFrame(x, o.live && body);
   function text(value, y, size, color, max = 440, weight = 700) {
     if (!value) return; x.textAlign = 'center'; x.textBaseline = 'middle';
     do { x.font = `${weight} ${size}px "Be Vietnam Pro", sans-serif`; if (x.measureText(String(value)).width <= max) break; size--; } while (size > 1);
@@ -178,7 +179,20 @@ export function tigerWinnerCard(o, scale = 1) {
   lines.forEach((v, i) => text(v, 401 + (i - (lines.length - 1) / 2) * 25, size, '#fff1ce', 420, 600));
   text(o.info, 446, 24, '#edc77b', 420, 600);
   x.shadowBlur = 0;
-  return { canvas, w: TIGER_W, h: TIGER_H };
+  // the show's reveal brands the name on in fire: the same lettering, white-hot with an ember glow, laid over it
+  let heat;
+  if (o.live && (o.name || o.vietnameseName)) {
+    heat = document.createElement('canvas'); heat.width = canvas.width; heat.height = canvas.height;
+    const hx = heat.getContext('2d'); hx.scale(scale, scale); hx.translate(OX, OY);
+    const fit = (value, y, size, max, weight) => {
+      if (!value) return; hx.textAlign = 'center'; hx.textBaseline = 'middle';
+      do { hx.font = `${weight} ${size}px "Be Vietnam Pro", sans-serif`; if (hx.measureText(String(value)).width <= max) break; size--; } while (size > 1);
+      hx.shadowColor = '#ff6a10'; hx.shadowBlur = size * .55; hx.fillStyle = '#ffb347'; hx.fillText(String(value), CX, y);
+      hx.shadowColor = '#ffd27a'; hx.shadowBlur = size * .18; hx.fillStyle = '#fffbe8'; hx.fillText(String(value), CX, y);
+    };
+    fit(o.name, 309, 63, 440, 800); fit(o.vietnameseName, 358, 30, 440, 700);
+  }
+  return { canvas, w: TIGER_W, h: TIGER_H, heat };
 }
 // Hooked thorns cased in gold with a blood-dark underside; some carry a ruby at the root, like the fan's crown.
 function thorn(x, px, py, dx, dy, len, w, bend, gem) {
@@ -216,8 +230,9 @@ function armour(image) {
   x.drawImage(image, FRAME[0], FRAME[1], FRAME[2], FRAME[3]);
   return c;
 }
-function drawFrame(ctx) {
-  if (art) ctx.drawImage(art, 0, 0, 1360, 740);
+function drawFrame(ctx, headless) {
+  if (headless) ctx.drawImage(headless, 0, 0, 1360, 740);
+  else if (art) ctx.drawImage(art, 0, 0, 1360, 740);
   else if (frame) ctx.drawImage(frame, FRAME[0], FRAME[1], FRAME[2], FRAME[3]);
 }
 const hash = n => { const v = Math.sin(n * 127.1 + 311.7) * 43758.5453; return v - Math.floor(v); };
@@ -275,13 +290,258 @@ function threads(ctx, time) {
   ctx.restore();
 }
 // The aura sits behind the ornament: paint it, then repaint the frame on top.
-export function tigerEffect(ctx, time, width, height) {
+// age (seconds since the card arrived in the show) animates the head and its roar; without it the frame is still.
+// card: the full card (with its name) of a live reveal, whose white-hot name layer cools as the fire clears.
+export function tigerEffect(ctx, time, width, height, age, card) {
   if (!glow) { glow = document.createElement('canvas'); glow.width = Math.round(TIGER_W / 3); glow.height = Math.round(TIGER_H / 3); }
   const g3 = glow.getContext('2d'); g3.setTransform(1, 0, 0, 1, 0, 0); g3.clearRect(0, 0, glow.width, glow.height); g3.scale(1 / 3, 1 / 3); g3.translate(OX, OY);
   aura(g3, time);
   ctx.save(); ctx.scale(width / TIGER_W, height / TIGER_H);
   ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.drawImage(glow, 0, 0, TIGER_W, TIGER_H);
   ctx.restore();
-  ctx.translate(OX, OY); threads(ctx, time); drawFrame(ctx);
+  ctx.translate(OX, OY); threads(ctx, time);
+  if (age === undefined || !head) drawFrame(ctx);
+  else { drawFrame(ctx, body); branded(ctx, age, card?.heat); liveHead(ctx, age, time); }
+  ctx.restore();
+}
+// Reduced motion: the head at rest, so the card is never missing it.
+export function tigerStill(ctx, width, height) {
+  if (!head) return;
+  ctx.save(); ctx.scale(width / TIGER_W, height / TIGER_H); ctx.translate(OX, OY);
+  ctx.drawImage(head, 0, 0, HEAD_BOX.w, HEAD_BOX.h); ctx.restore();
+}
+
+/* ---------- the reveal: the tiger stalks, fakes a roar, waits, then roars; its fire smothers the card and burns off to
+   leave the name branded on it, white-hot, cooling to gold ---------- */
+// Seconds after the card arrives. turn: the head starts to stalk; fake: it rears for a first roar that only coughs
+// smoke (at `cough`); hold: a held, silent moment; windup: it rears for real; roar: the fire; name: the fire has
+// burned off the name; calm: the head is at rest again.
+export const TIGER_REVEAL = { turn: 1.3, fake: 3.0, cough: 3.4, hold: 3.85, windup: 4.3, roar: 4.85, name: 6.45, calm: 7.1 };
+const R = TIGER_REVEAL;
+// Head cut-out (inner coordinates), where it bends (still at NECK, fully at NOSE), its jaw line, mouth and eye.
+const HEAD = [[-60, -60], [488, -60], [474, 104], [502, 200], [494, 286], [450, 354], [398, 398], [322, 376], [238, 290], [128, 220], [-60, 200]];
+const HEAD_BOX = { w: 560, h: 440 };
+const NECK = 150, NOSE = 470, JAW_Y = 292, STRIP = 8;
+const MOUTH = { x: 458, y: 298 }, EYE = { x: 371, y: 168 };
+// The jet leaves the mouth aimed at the name. FIRE_D is how far it carries; it gets most of the way at once.
+const JET = .1, FIRE_D = 700, FIRE_K = 3.2, BLAZE = 1.15;
+let head, body, hot, cool, smoke;
+const clamp01 = v => v < 0 ? 0 : v > 1 ? 1 : v;
+const smooth = k => { k = clamp01(k); return k * k * (3 - 2 * k); };
+const easeOut = k => 1 - (1 - k) ** 3, easeInOut = k => k < .5 ? 4 * k * k * k : 1 - (-2 * k + 2) ** 3 / 2;
+// Cuts the head (with its thorns) out of the composed frame along a feathered outline; `body` is the rest.
+function splitHead() {
+  const mask = document.createElement('canvas'); mask.width = art.width; mask.height = art.height;
+  const m = mask.getContext('2d'); m.scale(2, 2); m.filter = 'blur(9px)';
+  m.beginPath(); HEAD.forEach(([u, v], i) => i ? m.lineTo(u, v) : m.moveTo(u, v)); m.closePath(); m.fillStyle = '#000'; m.fill();
+  body = document.createElement('canvas'); body.width = art.width; body.height = art.height;
+  const b = body.getContext('2d'); b.drawImage(art, 0, 0); b.globalCompositeOperation = 'destination-out'; b.drawImage(mask, 0, 0);
+  head = document.createElement('canvas'); head.width = HEAD_BOX.w * 2; head.height = HEAD_BOX.h * 2;
+  const h = head.getContext('2d'); h.drawImage(art, 0, 0); h.globalCompositeOperation = 'destination-in'; h.drawImage(mask, 0, 0);
+}
+function sprite(stops) {
+  const c = document.createElement('canvas'); c.width = c.height = 64;
+  const x = c.getContext('2d'), g = x.createRadialGradient(32, 32, 0, 32, 32, 32);
+  stops.forEach(([o, col]) => g.addColorStop(o, col)); x.fillStyle = g; x.fillRect(0, 0, 64, 64); return c;
+}
+function sprites() {
+  if (hot) return;
+  hot = sprite([[0, 'rgba(255,255,240,1)'], [.25, 'rgba(255,225,130,.9)'], [.6, 'rgba(255,120,25,.35)'], [1, 'rgba(255,60,0,0)']]);
+  cool = sprite([[0, 'rgba(255,110,30,1)'], [.35, 'rgba(215,40,12,.92)'], [.7, 'rgba(120,10,4,.5)'], [1, 'rgba(60,0,0,0)']]);
+  smoke = sprite([[0, 'rgba(150,132,122,.7)'], [.5, 'rgba(105,90,84,.38)'], [1, 'rgba(70,60,56,0)']]);
+}
+// How hard the tiger is roaring: 0 before the roar, 1 while the fire pours out, then dying away.
+export function tigerRoarStrength(age) { return clamp01((age - R.roar) / .1) * clamp01((R.roar + BLAZE + .5 - age) / .6); }
+// The head's pose, as a bend rather than a turn of the whole cut-out: the neck stays put and the snout moves most.
+// lift: the snout's rise (negative) or dip in px; push: forward/back; sq: foreshortening; jaw: how far the jaw drops.
+// Keyed poses, eased from one to the next: [age, lift, push, sq, jaw, ease out instead of in-out].
+const KEYS = [
+  [R.fake, 0, 0, 0, 0],
+  [R.cough, -16, -8, .03, 4],            // rears for the first roar
+  [R.cough + .15, 4, 6, 0, 12, true],    // …which only coughs smoke
+  [R.hold, 5, 4, 0, 1],                  // jaw shut, head low
+  [R.windup, 6, 0, 0, 0],                // the held moment, tense
+  [R.roar, -28, -16, .04, 6],            // rears back for real
+  [R.roar + .2, 8, 16, 0, 22, true],     // thrusts into the roar, jaw wide
+  [R.roar + BLAZE, 8, 16, 0, 22],
+  [R.calm, 0, 0, 0, 0],
+];
+function pose(age, time) {
+  let lift = Math.sin(time * 1.1) * 2.5, push = 0, sq = 0, jaw = 0;
+  if (age >= R.turn && age < R.fake) {
+    // one slow stalk: the head lowers toward the card and draws back, then rises again
+    const p = (age - R.turn) / (R.fake - R.turn), env = Math.sin(Math.PI * p);
+    lift += 14 * Math.sin(TAU * p) * env + 6 * env * env; push -= 10 * env * env; sq += .05 * env * env; jaw += 3 * env * env;
+  }
+  if (age >= KEYS[0][0] && age < KEYS[KEYS.length - 1][0]) {
+    let i = 0; while (age >= KEYS[i + 1][0]) i++;
+    const a = KEYS[i], b = KEYS[i + 1], k = (b[5] ? easeOut : easeInOut)((age - a[0]) / (b[0] - a[0]));
+    lift += a[1] + (b[1] - a[1]) * k; push += a[2] + (b[2] - a[2]) * k; sq += a[3] + (b[3] - a[3]) * k; jaw += a[4] + (b[4] - a[4]) * k;
+  }
+  // a fine tremble through the held moment, a hard shake through the roar
+  if (age >= R.hold && age < R.roar) lift += Math.sin(age * 31) * .8 * smooth((age - R.hold) / .4);
+  lift += Math.sin(age * 70) * 2.5 * tigerRoarStrength(age);
+  return { lift, push, sq, jaw };
+}
+const bendW = x => smooth((x - NECK) / (NOSE - NECK)), jawW = x => smooth((x - 320) / (450 - 320));
+const shiftX = (p, x) => (p.push - p.sq * (x - NECK)) * bendW(x);
+// A point of the head (inner coordinates at rest) where the posed head puts it.
+function posed(p, q) {
+  return { x: q.x + shiftX(p, q.x), y: q.y + p.lift * bendW(q.x) + (q.y > JAW_Y ? p.jaw * jawW(q.x) : 0) };
+}
+// Draws the head in thin vertical strips, each moved by the bend; below the jaw line the jaw drops further.
+function drawHead(ctx, p) {
+  const H = HEAD_BOX.h;
+  for (let x = 0; x < HEAD_BOX.w; x += STRIP) {
+    const x0 = x + shiftX(p, x), x1 = x + STRIP + shiftX(p, x + STRIP), w = x1 - x0 + .35, c = x + STRIP / 2, dy = p.lift * bendW(c);
+    const drop = p.jaw * jawW(c);
+    if (drop < .2) { ctx.drawImage(head, x * 2, 0, STRIP * 2, H * 2, x0, dy, w, H); continue; }
+    ctx.drawImage(head, x * 2, 0, STRIP * 2, JAW_Y * 2, x0, dy, w, JAW_Y);
+    ctx.drawImage(head, x * 2, JAW_Y * 2, STRIP * 2, (H - JAW_Y) * 2, x0, dy + JAW_Y + drop, w, H - JAW_Y);
+  }
+}
+// How far (inner x) the fire has reached: it bursts most of the way across at once, then creeps on.
+function frontX(age) {
+  const a = age - R.roar - .03;
+  return a <= 0 ? -1 : MOUTH.x + FIRE_D * (1 - Math.exp(-FIRE_K * a));
+}
+// How much of the card (0..1 of its width, from the left) the fire has covered: the name is under it up to there.
+export function tigerFront(age) {
+  if (age >= R.name) return 1;
+  const x = frontX(age); return x < 0 ? 0 : Math.min(1, (x + 90 + OX) / TIGER_W);
+}
+function mouthAt(p) { const m = posed(p, MOUTH); return { x: m.x, y: m.y + p.jaw * jawW(MOUTH.x) * .5, ang: JET + p.lift * .004 }; }
+// The mouth on the card (0..1 of its size), where the show's sparks spray from.
+export function tigerMouth(age, time) {
+  const m = mouthAt(pose(age, time)); return { x: (m.x + OX) / TIGER_W, y: (m.y + OY) / TIGER_H, ang: m.ang };
+}
+// The camera on the card: it creeps in toward the head while the tiger stalks and waits, is punched back by the
+// roar, and drifts out again. z: zoom; fx, fy: the point (0..1 of the card) it zooms on; shake: 0..1.
+export function tigerCamera(age) {
+  const fx = (300 + OX) / TIGER_W, fy = (230 + OY) / TIGER_H, push = .13 * easeInOut(clamp01((age - R.turn) / (R.roar - R.turn)));
+  let z = 1 + push;
+  if (age >= R.roar) {
+    const hit = clamp01((age - R.roar) / .12), out = easeInOut(clamp01((age - R.roar - .12) / 1.1));
+    z = 1 + .13 * (1 - hit) - .04 * hit * (1 - out);
+  }
+  const cough = Math.max(0, 1 - Math.abs(age - R.cough - .1) / .2);
+  return { z, fx, fy, shake: Math.max(tigerRoarStrength(age), .35 * cough) };
+}
+// The name branded on by the fire: white-hot as the fire leaves it, cooling to the card's gold, smoking as it cools.
+function branded(ctx, age, heat) {
+  const k = age < R.name - .7 ? 1 : 1 - clamp01((age - R.name + .7) / 1.9);
+  if (!heat || k <= 0 || age < R.roar) return;
+  sprites();
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  ctx.globalAlpha = k ** 1.4 * (.9 + .1 * Math.sin(age * 23));
+  ctx.drawImage(heat, -OX, -OY, TIGER_W, TIGER_H);
+  ctx.globalCompositeOperation = 'source-over';
+  // thin smoke curling up off the hot letters
+  for (let i = 0; i < 26; i++) {
+    const t0 = R.name - .6 + hash(i * 5.3) * 1.2, a = age - t0, life = 1.4 + hash(i * 2.1) * .8;
+    if (a < 0 || a > life) continue;
+    const q = a / life, x = 540 + hash(i * 9.7) * 420 + Math.sin(a * 2 + i) * 14 * q, y = 330 - a * 70 - q * q * 30, r = 16 + q * 46;
+    ctx.globalAlpha = .5 * Math.sin(Math.PI * q) * Math.min(1, k * 1.6);
+    ctx.drawImage(smoke, x - r, y - r, r * 2, r * 2);
+  }
+  ctx.restore();
+}
+function liveHead(ctx, age, time) {
+  const p = pose(age, time), st = tigerRoarStrength(age);
+  // the open mouth glows from within, behind the head
+  const charge = clamp01((age - R.windup) / (R.roar - R.windup)) * (age < R.roar + BLAZE + 1 ? 1 : 0);
+  const coughGlow = .5 * Math.max(0, 1 - Math.abs(age - R.cough - .05) / .25);
+  const m = mouthAt(p), inner = Math.max(charge * .8, st, coughGlow);
+  if (inner > .01) {
+    ctx.save(); ctx.globalCompositeOperation = 'lighter';
+    const r = 30 + 30 * st, g = ctx.createRadialGradient(m.x - 20, m.y, 0, m.x - 20, m.y, r);
+    g.addColorStop(0, `rgba(255,240,190,${inner})`); g.addColorStop(1, 'rgba(255,80,0,0)');
+    ctx.fillStyle = g; ctx.fillRect(m.x - 20 - r, m.y - r, r * 2, r * 2);
+    ctx.restore();
+  }
+  drawHead(ctx, p);
+  // the eye kindles while it stalks, flares once in the held moment, and blazes in the roar
+  const flare = Math.max(0, 1 - Math.abs(age - (R.hold + .3)) / .25);
+  const eye = age < R.turn ? 0 : Math.min(1.4, smooth((age - R.turn) / .8) * (.6 + .4 * st) + flare * .9) * clamp01((R.calm + 1.5 - age) / 1.5);
+  if (eye > .01) {
+    const e = posed(p, EYE), r = 34 + 40 * flare;
+    ctx.save(); ctx.globalCompositeOperation = 'lighter';
+    const g = ctx.createRadialGradient(e.x, e.y, 0, e.x, e.y, r);
+    g.addColorStop(0, `rgba(255,250,220,${Math.min(1, eye)})`); g.addColorStop(.25, `rgba(255,120,40,${Math.min(1, .8 * eye)})`); g.addColorStop(1, 'rgba(255,30,0,0)');
+    ctx.fillStyle = g; ctx.fillRect(e.x - r, e.y - r, r * 2, r * 2);
+    if (flare > .05) {
+      // a glint streaking across the eye
+      ctx.globalAlpha = flare; ctx.fillStyle = 'rgba(255,240,200,.9)';
+      ctx.beginPath(); ctx.ellipse(e.x, e.y, 70 * flare, 2.2, -.15, 0, TAU); ctx.fill();
+    }
+    ctx.restore();
+  }
+  fire(ctx, age, time, p, st);
+}
+// The first roar fizzles: a puff of smoke and a few embers, then nothing.
+function cough(ctx, age, time) {
+  if (age < R.cough || age > R.cough + 1.8) return;
+  ctx.save();
+  for (let i = 0; i < 30; i++) {
+    const te = R.cough + .03 + i * .01, a = age - te, life = 1.2 + hash(i * 4.4) * .7;
+    if (a < 0 || a > life) continue;
+    const q = a / life, o = mouthAt(pose(te, te)), dir = o.ang - .25 + (hash(i * 8.1) - .5) * .7, d = 190 * (1 - Math.exp(-4 * a)) * (.6 + hash(i) * .6);
+    const x = o.x + Math.cos(dir) * d, y = o.y + Math.sin(dir) * d - 55 * a, r = 18 + 52 * q;
+    ctx.globalAlpha = .75 * (1 - q); ctx.drawImage(smoke, x - r, y - r, r * 2, r * 2);
+    if (q < .25) { ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = .7 * (1 - q / .25); ctx.drawImage(hot, x - r * .5, y - r * .5, r, r); ctx.globalCompositeOperation = 'source-over'; }
+  }
+  ctx.restore();
+}
+// The roar: a torrent of fire from the mouth. Dark-red fire puffs are painted over the card so they hide the
+// name; hot cores glow on top. Once the tiger stops, the fire rises, thins and burns off the name.
+function fire(ctx, age, time, p, st) {
+  sprites();
+  cough(ctx, age, time);
+  const charge = clamp01((age - R.windup) / (R.roar - R.windup));
+  if (age < R.windup || age > R.calm + 1.5) return;
+  const m = mouthAt(p), rate = 150, last = Math.floor((Math.min(age, R.roar + BLAZE) - R.roar) * rate);
+  const puffs = [];
+  for (let i = Math.max(0, last - 260); i <= last; i++) {
+    const te = R.roar + i / rate, a = age - te;
+    const h1 = hash(i * 3.1), h2 = hash(i * 7.7 + 1), h3 = hash(i * 1.3 + 5), life = 1 + h1 * .7;
+    if (a < 0 || a > life) continue;
+    const q = a / life, o = mouthAt(pose(te, te)), dir = o.ang + (h2 - .5) * .5;
+    const d = FIRE_D * (1 - Math.exp(-FIRE_K * a)) * (.72 + h3 * .4);
+    const x = o.x + Math.cos(dir) * d + Math.sin(a * 5 + i) * 10 * q, y = o.y + Math.sin(dir) * d + Math.sin(a * 9 + i * 1.7) * 12 * q - 45 * a * a;
+    puffs.push({ x, y, q, r: 30 + d * .28 + 44 * q, a: Math.min(1, a * 20) });
+  }
+  ctx.save();
+  // the body of the fire, laid over the card
+  for (const f of puffs) {
+    ctx.globalAlpha = .7 * (1 - f.q) ** 1.1 * f.a; const r = f.r * 1.2;
+    ctx.drawImage(cool, f.x - r, f.y - r, r * 2, r * 2);
+  }
+  ctx.globalCompositeOperation = 'lighter';
+  for (const f of puffs) {
+    if (f.q > .6) continue;
+    ctx.globalAlpha = (1 - f.q / .6) * f.a * .85; const r = f.r * .85;
+    ctx.drawImage(hot, f.x - r, f.y - r, r * 2, r * 2);
+  }
+  ctx.globalAlpha = 1;
+  // the breath gathering in the mouth, then the roar's white-hot throat
+  const core = Math.max(charge * (age < R.roar ? .8 : 0), st);
+  if (core > .01) {
+    const r = 50 + 70 * st, g = ctx.createRadialGradient(m.x, m.y, 0, m.x, m.y, r);
+    g.addColorStop(0, `rgba(255,252,230,${core})`); g.addColorStop(.35, `rgba(255,170,60,${.7 * core})`); g.addColorStop(1, 'rgba(255,60,0,0)');
+    ctx.fillStyle = g; ctx.fillRect(m.x - r, m.y - r, r * 2, r * 2);
+  }
+  // a white-hot tongue at the heart of the jet while the roar lasts
+  const fx = frontX(age);
+  if (st > .02 && fx > m.x) {
+    const len = Math.min(fx - m.x, 520) * (.5 + .5 * st);
+    ctx.translate(m.x, m.y); ctx.rotate(m.ang);
+    const g = ctx.createLinearGradient(0, 0, len, 0);
+    g.addColorStop(0, `rgba(255,255,235,${st})`); g.addColorStop(.45, `rgba(255,200,90,${.65 * st})`); g.addColorStop(1, 'rgba(255,90,20,0)');
+    ctx.beginPath(); ctx.moveTo(0, -14);
+    for (let k = 1; k <= 14; k++) { const u = k / 14; ctx.lineTo(len * u, -14 - 60 * u + Math.sin(time * 40 + k * 1.7) * 8 * u); }
+    for (let k = 14; k >= 1; k--) { const u = k / 14; ctx.lineTo(len * u, 14 + 60 * u + Math.sin(time * 37 + k * 2.3) * 8 * u); }
+    ctx.lineTo(0, 14); ctx.closePath(); ctx.fillStyle = g; ctx.fill();
+  }
   ctx.restore();
 }

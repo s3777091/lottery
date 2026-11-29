@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef } from 'react';
-import { winnerCard, loadWinnerCardAssets, drawWinnerCardEffect, drawWinnerCardForeground, CARD_STYLES } from '@/engine/winner-card';
+import { winnerCard, loadWinnerCardAssets, drawWinnerCardEffect, drawWinnerCardBackground, drawWinnerCardForeground, drawNameSweep, LIVE_REVEALS, CARD_STYLES, FALLBACK_TIER } from '@/engine/winner-card';
 import { loadCanvasFonts } from '@/engine/fonts';
 import type { Tier } from '@/lib/types';
 
@@ -12,6 +12,12 @@ function tick(now: number) {
   visible.forEach(draw => draw(now));
   loop = visible.size ? requestAnimationFrame(tick) : 0;
 }
+// Double-click replays the show's name reveal on the preview. The replay starts as the card settles, so the
+// department shows alone for a moment first. The LIVE_REVEALS cards play the show's own reveal (the tiger roars the
+// name on, the water freezes, shatters and lets it rise); the other cards light it up after a short wait.
+const REPLAY_FROM = 0.8, PLAIN_NAME = 2.2;
+const liveOf = (tier: Tier) => LIVE_REVEALS[tier as keyof typeof LIVE_REVEALS];
+const replayEnd = (tier: Tier) => liveOf(tier)?.end ?? PLAIN_NAME + 1;
 function show(draw: (now: number) => void) {
   visible.add(draw);
   if (!loop) loop = requestAnimationFrame(tick);
@@ -19,11 +25,13 @@ function show(draw: (now: number) => void) {
 
 export default function CardPreview({ name, tier, description }: { name: string; tier: Tier; description?: string }) {
   const canvas = useRef<HTMLCanvasElement>(null);
-  const style = CARD_STYLES[tier] || CARD_STYLES.gold;
+  const style = CARD_STYLES[tier] || CARD_STYLES[FALLBACK_TIER];
   useEffect(() => {
     const el = canvas.current;
     if (!el) return;
     let active = true, card: ReturnType<typeof winnerCard> | null = null, scale = 0, onScreen = false;
+    // the replay's two renders (without and with the name) and when it started
+    let replay: { t0: number; blank: ReturnType<typeof winnerCard>; full: ReturnType<typeof winnerCard> } | null = null;
     const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
     const ctx = el.getContext('2d');
     const draw = (now: number) => {
@@ -33,23 +41,53 @@ export default function CardPreview({ name, tier, description }: { name: string;
       // Card-space drawing, scaled down to the preview's on-screen pixels.
       ctx.setTransform(scale, 0, 0, scale, 0, 0);
       const seconds = motion.matches ? 0 : now / 1000;
-      if(tier==='gold'&&!motion.matches){
-        ctx.translate(card.w/2,card.h/2);
-        ctx.rotate(Math.sin(seconds*.65)*.007);
-        ctx.scale(.98,.98);
-        ctx.translate(-card.w/2,-card.h/2+Math.sin(seconds*1.1)*3);
+      const age = replay ? (now - replay.t0) / 1000 + REPLAY_FROM : 0;
+      if (replay && age > replayEnd(tier)) { replay = null; update(); }
+      if (replay) {
+        const { blank, full } = replay, live = liveOf(tier);
+        // a live reveal uncovers the name itself; the other cards show it at once, with a flare
+        const front = live ? live.front(age) : age >= PLAIN_NAME ? 1 : 0;
+        if (live) {
+          // the show's camera, with its shake
+          const cam = live.camera(age), sh = cam.shake * 6;
+          ctx.translate(cam.fx * card.w + (Math.random() - .5) * sh, cam.fy * card.h + (Math.random() - .5) * sh);
+          ctx.scale(cam.z, cam.z);
+          ctx.translate(-cam.fx * card.w, -cam.fy * card.h);
+        }
+        if (live) drawWinnerCardBackground(ctx, tier, now / 1000, card.w, card.h, age);
+        ctx.drawImage((front >= 1 ? full : blank).canvas, 0, 0, card.w, card.h);
+        if (front < 1) drawNameSweep(ctx, full, front, 0, 0, card.w, card.h);
+        drawWinnerCardEffect(ctx, tier, now / 1000, card.w, card.h, live ? age : undefined, full);
+        drawWinnerCardForeground(ctx, tier, seconds, card.w, card.h, live ? age : undefined, full);
+        const landed = live ? live.name : PLAIN_NAME;
+        if (age >= landed && age < landed + 0.9) {
+          ctx.globalCompositeOperation = 'lighter';
+          ctx.globalAlpha = (1 - (age - landed) / 0.9) * 0.6;
+          ctx.drawImage(full.canvas, 0, 0, card.w, card.h);
+          ctx.globalCompositeOperation = 'source-over';
+          ctx.globalAlpha = 1;
+        }
+        return;
       }
       ctx.drawImage(card.canvas, 0, 0, card.w, card.h);
       if (!motion.matches) drawWinnerCardEffect(ctx, tier, now / 1000, card.w, card.h);
-      drawWinnerCardForeground(ctx, tier, seconds, card.w, card.h);
+      drawWinnerCardForeground(ctx, tier, seconds, card.w, card.h, undefined, card);
     };
     const update = () => {
       if (!active || !card) return;
-      if (onScreen && !motion.matches) show(draw);
+      if ((onScreen || replay) && !motion.matches) show(draw);
       else { visible.delete(draw); draw(performance.now()); }
     };
     // Rebuild the static card at the resolution the preview is displayed at.
-    const make = (k: number) => winnerCard({ name: 'Ekko Huynh', vietnameseName: 'Huỳnh Đắc Tấn Đạt', description, info: 'AI', tier }, k);
+    const make = (k: number, extra = {}) => winnerCard({ name: 'Ekko Huynh', vietnameseName: 'Huỳnh Đắc Tấn Đạt', description, info: 'AI', tier, ...extra }, k);
+    // a live replay is built the way the show builds it (the tiger without its head, the water with its names apart)
+    const replayAt = () => {
+      if (!card || motion.matches) return;
+      const live = { live: Boolean(liveOf(tier)) };
+      replay = { t0: performance.now(), blank: make(scale, { ...live, name: '', vietnameseName: '' }), full: make(scale, live) };
+      show(draw);
+    };
+    el.addEventListener('dblclick', replayAt);
     let width = 0;
     const build = () => {
       if (!active) return;
@@ -58,6 +96,7 @@ export default function CardPreview({ name, tier, description }: { name: string;
       if (card && next === scale) return;
       scale = next;
       card = make(scale);
+      replay = null;
       el.width = Math.round(card.w * scale);
       el.height = Math.round(card.h * scale);
       draw(motion.matches ? 0 : performance.now());
@@ -69,9 +108,9 @@ export default function CardPreview({ name, tier, description }: { name: string;
     motion.addEventListener('change', update);
     Promise.all([loadCanvasFonts(), loadWinnerCardAssets()]).then(() => { build(); seen.observe(el); resized.observe(el); });
     return () => {
-      active = false; visible.delete(draw); clearTimeout(resizeTimer);
+      active = false; visible.delete(draw); clearTimeout(resizeTimer); el.removeEventListener('dblclick', replayAt);
       seen.disconnect(); resized.disconnect(); motion.removeEventListener('change', update);
     };
   }, [name, tier, description]);
-  return <figure className={`award-preview award-preview-${tier}`}><figcaption>{style.label}<span>{style.edition} / {style.rarity}</span></figcaption><canvas ref={canvas} className="card-preview" role="img" aria-label={`Xem trước thẻ ${name}`} /></figure>;
+  return <figure className={`award-preview award-preview-${tier}`}><figcaption>{style.label}<span>{style.edition} / {style.rarity}</span></figcaption><canvas ref={canvas} className="card-preview" role="img" aria-label={`Xem trước thẻ ${name}`} title="Nhấp đúp để xem hiệu ứng hiện tên" /></figure>;
 }

@@ -1,6 +1,6 @@
-export type Tier = 'dog' | 'ox' | 'blue' | 'gold' | 'water' | 'dragon' | 'snake' | 'tiger' | 'rooster' | 'monkey';
+export type Tier = 'water' | 'snake' | 'tiger' | 'rooster';
 /** Every winner-card design, in the order the admin previews them. */
-export const TIERS: Tier[] = ['blue', 'gold', 'water', 'dragon', 'snake', 'tiger', 'rooster', 'monkey', 'ox', 'dog'];
+export const TIERS: Tier[] = ['water', 'snake', 'tiger', 'rooster'];
 export type EffectId = 'effect1-female' | 'effect1-male' | 'effect2-female' | 'effect2-male' | 'effect3-female' | 'effect3-male';
 export const EFFECT_IDS: EffectId[] = ['effect1-female', 'effect1-male', 'effect2-female', 'effect2-male', 'effect3-female', 'effect3-male'];
 export type EffectMode = EffectId | 'alternate' | 'random';
