@@ -58,7 +58,7 @@ class Particle {
 
 // Draws many glow sprites in one WebGL call, then adds the result onto a 2D canvas. Every sprite is
 // summed into the buffer exactly as 'lighter' sums it (premultiplied colour times alpha), so the picture
-// matches drawing the sprites one by one. create() returns null where WebGL 2 is not available.
+// matches drawing the sprites one by one. create() returns null where WebGL 2 is not available (then no sparks are drawn).
 class SpriteBatch {
   static create() {
     try { return new SpriteBatch(); } catch { return null; }
@@ -371,15 +371,11 @@ export class FX {
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
     // thousands of stars a frame, and each canvas drawImage costs a couple of microseconds: they go
-    // through one WebGL draw call where the browser allows it, and are added onto the canvas in one go
-    if (this.gl === undefined) this.gl = SpriteBatch.create();
-    if (this.gl && this.gl.lost) this.gl = null;
+    // through one WebGL draw call and are added onto the canvas in one go (a lost context is made again)
+    if (this.gl === undefined || (this.gl && this.gl.lost)) this.gl = SpriteBatch.create() || false;
     const gl = this.gl;
-    const put = gl ? gl.begin(ctx) : (k, x, y, w, a) => {
-      ctx.globalAlpha = a;
-      ctx.drawImage(spr[k], x - w / 2, y - w / 2, w, w);
-    };
-    for (let i = 0; i < ps.length; i++) {
+    const put = gl ? gl.begin(ctx) : null;
+    for (let i = 0; put && i < ps.length; i++) {
       const p = ps[i];
       if (p.age < p.delay) continue;
       const la = p.age - p.delay;
