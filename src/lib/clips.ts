@@ -25,22 +25,13 @@ export async function storedClip(file: string): Promise<Blob | null> {
   }
 }
 
-async function store(file: string, blob: Blob) {
-  if (!hasCache()) return;
-  try {
-    await (await caches.open(CACHE)).put(clipUrl(file), new Response(blob, { headers: { 'Content-Type': 'video/mp4', 'Content-Length': String(blob.size) } }));
-  } catch { /* storage full or refused: the clip still plays from memory */ }
-}
-
-// the clip as a Blob: the stored copy, or downloaded (and stored for next time)
+// the clip as a Blob: the stored copy, or downloaded whole (not written to disk: that is the package's job)
 export async function fetchClip(file: string): Promise<Blob> {
   const hit = await storedClip(file);
   if (hit) return hit;
   const r = await fetch(clipUrl(file));
   if (!r.ok) throw new Error(`clip ${r.status}`);
-  const blob = await r.blob();
-  void store(file, blob);
-  return blob;
+  return r.blob();
 }
 
 export type PackageStatus = { stored: number; total: number; bytes: number };

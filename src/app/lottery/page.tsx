@@ -7,7 +7,7 @@ import type { DrawPlan, EffectId, ShowState, VideoQuality, Winner } from '@/lib/
 import { EFFECT_IDS, SINGLE_DRAW_CHOICES, plannedEffect, plannedWinnerCount } from '@/lib/types';
 import { loadWinnerCardAssets } from '@/engine/winner-card';
 import { loadCanvasFonts } from '@/engine/fonts';
-import { ASSET_V, clipUrl, fetchClip } from '@/lib/clips';
+import { ASSET_V, clipUrl, fetchClip, storedClip } from '@/lib/clips';
 
 type Phase = 'idle' | 'loading' | 'playing' | 'result';
 type Pick = EffectId | 'random' | null;
@@ -153,36 +153,36 @@ export default function LotteryPage() {
   useEffect(() => { if (nextConcrete) setActive(nextConcrete); }, [nextConcrete]);
 
   /* ---------- whole clips, played from disk or memory ---------- */
-  // A clip streamed while it plays stalls whenever the venue network dips below its bitrate (~20 Mbps),
-  // and the show stutters. Each clip is played whole: from the effects package stored on this machine
-  // (Admin > Cài đặt), else downloaded in full first (40-60 MB).
+  // A clip streamed while it plays stalls whenever the venue network dips below its bitrate (~20 Mbps).
+  // Clips play whole: from the effects package stored on this machine (Admin > Cài đặt), else the drawn
+  // clip alone is downloaded in full when the draw starts. Nothing is downloaded while the page sits idle.
   const [clipUrls, setClipUrls] = useState<Record<string, string>>({});
-  const clipLoads = useRef<Record<string, Promise<string>>>({});
-  // the source the running clip started with: a download that lands mid-show must not reload it
+  const clipLoads = useRef<Record<string, Promise<string | null>>>({});
+  // the source the running clip started with: nothing may reload it mid-show
   const playingSrc = useRef<string | null>(null);
-  const loadFile = useCallback((file: string) => {
-    if (!clipLoads.current[file]) {
-      clipLoads.current[file] = fetchClip(file)
-        .then((b) => { const url = URL.createObjectURL(b); setClipUrls((m) => ({ ...m, [file]: url })); return url; })
-        .catch((error) => { delete clipLoads.current[file]; throw error; });
+  const loadFile = useCallback((file: string, download: boolean) => {
+    const key = download ? `${file}|dl` : file;
+    if (!clipLoads.current[key]) {
+      clipLoads.current[key] = (download ? fetchClip(file) : storedClip(file))
+        .then((b) => {
+          if (!b) { delete clipLoads.current[key]; return null; }
+          const url = URL.createObjectURL(b);
+          setClipUrls((m) => ({ ...m, [file]: url }));
+          return url;
+        })
+        .catch((error) => { delete clipLoads.current[key]; throw error; });
     }
-    return clipLoads.current[file];
+    return clipLoads.current[key];
   }, []);
-  const loadClip = useCallback((id: EffectId) => loadFile(`${id}-${videoQuality}.mp4`), [loadFile, videoQuality]);
-  // while idle, fetch the next draw's clip and idle loop; a random draw may pick any, so then all of them
+  const loadClip = useCallback((id: EffectId) => loadFile(`${id}-${videoQuality}.mp4`, true), [loadFile, videoQuality]);
+  // while idle, point the clips at their stored copies (a local read, no network)
   useEffect(() => {
     if (phase !== 'idle') return;
-    let stopped = false;
-    (async () => {
-      const order = nextConcrete ? [nextConcrete] : EFFECT_IDS;
-      for (const id of order) {
-        if (stopped) return;
-        await loadClip(id).catch(() => {});
-        await loadFile(`${id}-${videoQuality}-idle.mp4`).catch(() => {});
-      }
-    })();
-    return () => { stopped = true; };
-  }, [phase, nextConcrete, loadClip, loadFile, videoQuality]);
+    for (const id of EFFECT_IDS) {
+      void loadFile(`${id}-${videoQuality}.mp4`, false).catch(() => {});
+      void loadFile(`${id}-${videoQuality}-idle.mp4`, false).catch(() => {});
+    }
+  }, [phase, loadFile, videoQuality]);
   // the idle loop keeps its source while it plays after a draw
   const idleSrc = useRef('');
   if (phase !== 'result' || !idleSrc.current) {
