@@ -79,6 +79,13 @@ export default function LotteryPage() {
     reveal();
   }, [reveal]);
 
+  // Only the clip in use (and the idle loop after a draw) holds media: every loaded 2K <video> keeps a
+  // decoder, and once Chrome runs out of hardware decoders it decodes 1440p on the CPU and the show stutters.
+  useEffect(() => {
+    const els = [...Object.entries(videoRefs.current).filter(([id]) => id !== active).map(([, v]) => v), phase === 'result' ? null : idleVideoRef.current];
+    for (const v of els) if (v && !v.getAttribute('src') && v.readyState > 0) v.load();
+  }, [active, phase]);
+
   /* ---------- engine + layout ---------- */
   useEffect(() => {
     let alive = true;
@@ -89,7 +96,9 @@ export default function LotteryPage() {
       const w = Math.min(vw, (vh * 16) / 9), h = (w * 9) / 16;
       el.style.width = `${w}px`;
       el.style.height = `${h}px`;
-      overlay.current?.resize(w, h, 2560);
+      // the sparks and cards are soft glows: 1920 px is plenty, and a 2560 px canvas over a 2K clip
+      // 60 times a second is more than many show machines can fill
+      overlay.current?.resize(w, h, 1920);
     };
     import('@/engine/overlay').then(({ Overlay }) => {
       if (!alive || !canvasRef.current) return;
@@ -344,8 +353,8 @@ export default function LotteryPage() {
             key={id}
             ref={(el) => { videoRefs.current[id] = el; }}
             className={`fx-video${active === id && (phase === 'playing' || phase === 'result') ? ' on' : ''}`}
-            src={(active === id && (phase === 'playing' || phase === 'result') && playingSrc.current) || clipUrls[`${id}-${videoQuality}.mp4`] || clipUrl(`${id}-${videoQuality}.mp4`)}
-            preload={active === id ? 'auto' : 'metadata'}
+            src={active !== id ? undefined : (phase === 'playing' || phase === 'result') && playingSrc.current || clipUrls[`${id}-${videoQuality}.mp4`] || clipUrl(`${id}-${videoQuality}.mp4`)}
+            preload="auto"
             playsInline
             onError={() => {
               if (phaseRef.current === 'playing' && active === id) revealWithoutEffect();
@@ -364,7 +373,7 @@ export default function LotteryPage() {
         <video
           ref={idleVideoRef}
           className={`fx-video idle-loop${idleLoopPlaying && phase !== 'idle' ? ' on' : ''}`}
-          src={idleSrc.current}
+          src={phase === 'result' ? idleSrc.current : undefined}
           preload="auto"
           playsInline
           muted
