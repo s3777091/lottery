@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import type { Command, Dataset, DrawPlan, EffectId, ListMode, Person, Settings, ShowState, State, Winner } from './types';
-import { EFFECT_IDS, LIST_MODES, TIERS, isVideoQuality, plannedEffect, plannedWinnerCount } from './types';
+import { EFFECT_IDS, LIST_MODES, TIERS, isVideoQuality, plannedCard, plannedEffect, plannedWinnerCount } from './types';
 import { eligiblePeople, selectWinner } from './eligibility';
 import { query, transaction, dbEnabled } from './db';
 
@@ -305,7 +305,8 @@ export function draw(): Promise<DrawPlan | { error: string }> {
     // Priority: one-off pick for this draw > per-draw script > default mode.
     const planned = plannedEffect(s.settings, s.drawCount).effect;
     const effect: EffectId = planned === 'random' ? EFFECT_IDS[secureInt(EFFECT_IDS.length)] : planned;
-    const cardColor = TIERS[secureInt(TIERS.length)];
+    // a one-winner round may have its card chosen in the admin; otherwise it is random
+    const cardColor = plannedCard(s.settings, s.drawCount) ?? TIERS[secureInt(TIERS.length)];
     const { winner, pool } = first;
     const time = Date.now();
     const winners: Winner[] = [];

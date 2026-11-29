@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { load, save, setMode, showState, stateTag, withLock } from '@/lib/store';
 import type { Person, Settings, State } from '@/lib/types';
-import { EFFECT_LABEL, isListMode, isSingleDrawChoice, isVideoQuality, isWinnerCount } from '@/lib/types';
+import { EFFECT_LABEL, isListMode, isSingleDrawChoice, isTier, isVideoQuality, isWinnerCount } from '@/lib/types';
 import { departmentKey } from '@/lib/eligibility';
 import { requestUser } from '@/lib/auth';
 import { audit } from '@/lib/db';
@@ -66,6 +66,15 @@ export async function PUT(req: Request) {
     let end = plan.length;
     while (end > 0 && plan[end - 1] === '') end--;
     body.settings.effectPlan = plan.slice(0, end);
+  }
+  if (body.settings?.cardPlan !== undefined) {
+    const plan = body.settings.cardPlan;
+    if (!Array.isArray(plan) || plan.length > 500 || plan.some((c) => c !== '' && !isTier(c))) {
+      return NextResponse.json({ error: 'Thẻ của các lượt không hợp lệ.' }, { status: 400 });
+    }
+    let end = plan.length;
+    while (end > 0 && plan[end - 1] === '') end--;
+    body.settings.cardPlan = plan.slice(0, end);
   }
   return withLock(async () => {
   const s: State = { ...(await load()) };

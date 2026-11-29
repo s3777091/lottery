@@ -261,7 +261,7 @@ kbd { font-family: var(--ui); font-size: .72em; padding: 1px 6px; border-radius:
 .row.wrap { flex-wrap: wrap; align-items: flex-start; }
 .row.between { justify-content: space-between; flex-wrap: wrap; }
 .warn { font-size: 12px; color: #ffcf8a; }
-input:not([type=checkbox]):not([type=file]), select { width: 100%; border-radius: 10px; border: 1px solid rgba(255,255,255,.14); background: rgba(0,0,0,.35); color: var(--text); font-family: var(--ui); font-size: 14px; padding: 9px 11px; outline: none; }
+input:not([type=checkbox]):not([type=radio]):not([type=file]), select { width: 100%; border-radius: 10px; border: 1px solid rgba(255,255,255,.14); background: rgba(0,0,0,.35); color: var(--text); font-family: var(--ui); font-size: 14px; padding: 9px 11px; outline: none; }
 input:focus, select:focus { border-color: var(--gold); }
 .search { max-width: 260px; }
 .field { display: block; margin: 12px 0; }
@@ -305,7 +305,7 @@ input:focus, select:focus { border-color: var(--gold); }
 .pkg-option:hover:not(.disabled) { border-color: rgba(246, 201, 106, .55); }
 .pkg-option.selected { border-color: var(--gold); background: rgba(246, 201, 106, .08); box-shadow: inset 0 0 0 1px rgba(246, 201, 106, .35); }
 .pkg-option.disabled { cursor: not-allowed; opacity: .6; }
-.pkg-option input { position: absolute; left: 14px; top: 15px; margin: 0; accent-color: var(--gold); }
+.pkg-option input { position: absolute; left: 14px; top: 15px; width: 16px; height: 16px; margin: 0; accent-color: var(--gold); }
 .pkg-option:has(input:focus-visible) { outline: 2px solid var(--gold-hi); outline-offset: 2px; }
 .pkg-option-head { display: flex; align-items: center; gap: 8px; }
 .pkg-option-head strong { color: var(--gold-hi); font-size: 18px; line-height: 1.1; }
@@ -364,6 +364,7 @@ input:focus, select:focus { border-color: var(--gold); }
 .effect-plan .grid th:nth-child(3) { width: 35%; }
 .effect-plan .grid th:last-child { width: 56px; }
 .effect-plan .grid td.effect-plan-delete { text-align: right; }
+.effect-plan .draw-card { min-width: 8.5em; }
 .effect-plan .grid select { padding: 6px 9px; }
 .effect-plan .grid .draw-winner-count { max-width: 96px; padding: 6px 9px; }
 .effect-plan tr.effect-next-row td { background: rgba(246,201,106,.06); }

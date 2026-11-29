@@ -1,6 +1,10 @@
 export type Tier = 'water' | 'snake' | 'tiger' | 'rooster';
 /** Every winner-card design, in the order the admin previews them. */
 export const TIERS: Tier[] = ['water', 'snake', 'tiger', 'rooster'];
+export const TIER_LABEL: Record<Tier, string> = { water: 'Thủy Dương', snake: 'Linh Xà', tiger: 'Hỏa Hổ', rooster: 'Ngọc Kê' };
+export const isTier = (v: unknown): v is Tier => TIERS.includes(v as Tier);
+/** A round's card: one of the cards, or '' for a random one. */
+export type CardPlanEntry = Tier | '';
 export type EffectId = 'effect1-female' | 'effect1-male' | 'effect2-female' | 'effect2-male' | 'effect3-female' | 'effect3-male';
 export const EFFECT_IDS: EffectId[] = ['effect1-female', 'effect1-male', 'effect2-female', 'effect2-male', 'effect3-female', 'effect3-male'];
 export type EffectMode = EffectId | 'alternate' | 'random';
@@ -45,6 +49,8 @@ export interface Settings {
   effectPlan?: EffectPlanEntry[];
   /** Per-draw winner count. Empty entries draw one winner. */
   winnerCountPlan?: (number | null)[];
+  /** Per-draw winner card, for rounds with one winner. Empty string = a random card. */
+  cardPlan?: CardPlanEntry[];
   /** Show the small "CHẾ ĐỘ THỬ" badge on the projector while the test list is active (default on). */
   showModeBadge?: boolean;
   /** One-off pick for the very next draw (set from the projector or admin); cleared once that draw happens. */
@@ -138,6 +144,12 @@ export function isWinnerCount(value: unknown): value is number {
 
 export function plannedWinnerCount(settings: Settings, drawCount: number): number {
   return settings.winnerCountPlan?.[drawCount] ?? 1;
+}
+
+/** The card chosen for a round, if it has one winner and a card was picked; null means a random card. */
+export function plannedCard(settings: Settings, drawCount: number): Tier | null {
+  const card = settings.cardPlan?.[drawCount];
+  return plannedWinnerCount(settings, drawCount) === 1 && isTier(card) ? card : null;
 }
 
 /**

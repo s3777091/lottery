@@ -4,8 +4,8 @@ import CardPreview from './card-preview';
 import { departmentChances, rebalanceDepartment } from '@/lib/eligibility';
 import { DesktopIcon, ExitIcon, EyeClosedIcon, EyeOpenIcon, PlusIcon, ResetIcon, TrashIcon } from '@radix-ui/react-icons';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import type { EffectId, EffectMode, EffectPlanEntry, ListMode, Settings, Person, State, VideoQuality } from '@/lib/types';
-import { LIST_LABEL, LIST_MODES, EFFECT_LABEL, SINGLE_DRAW_CHOICES, TIERS, VIDEO_QUALITIES, isWinnerCount, plannedEffect, plannedWinnerCount } from '@/lib/types';
+import type { CardPlanEntry, EffectId, EffectMode, EffectPlanEntry, ListMode, Settings, Person, State, VideoQuality } from '@/lib/types';
+import { LIST_LABEL, LIST_MODES, EFFECT_LABEL, SINGLE_DRAW_CHOICES, TIERS, TIER_LABEL, VIDEO_QUALITIES, isWinnerCount, plannedCard, plannedEffect, plannedWinnerCount } from '@/lib/types';
 import { clearPackage, clipFiles, downloadPackage, packageStatus, type PackageStatus } from '@/lib/clips';
 import { machineQuality, setMachineQuality } from '@/lib/quality';
 import { guessNameColumn, guessEnglishNameColumn, guessDepartmentColumn, parseFile, type Table } from '@/lib/parse';
@@ -472,8 +472,9 @@ function DrawPlanEditor({ state, settings, setSettings }: {
   const done = state.drawCount;
   const plan = settings.effectPlan ?? [];
   const counts = settings.winnerCountPlan ?? [];
+  const cards = settings.cardPlan ?? [];
   const [visibleThrough, setVisibleThrough] = useState(0);
-  const lastRound = Math.max(done + 1, plan.length, counts.length, visibleThrough);
+  const lastRound = Math.max(done + 1, plan.length, counts.length, cards.length, visibleThrough);
   const live = state.settings.nextEffect ?? null;
   // Preview with this tab's unsaved script/default, but the live one-off pick.
   const preview = { ...settings, nextEffect: live };
@@ -492,15 +493,24 @@ function DrawPlanEditor({ state, settings, setSettings }: {
     while (copy.length && copy[copy.length - 1] === null) copy.pop();
     setSettings({ ...settings, winnerCountPlan: copy });
   };
+  const setCard = (index: number, value: CardPlanEntry) => {
+    const copy: CardPlanEntry[] = cards.slice();
+    while (copy.length <= index) copy.push('');
+    copy[index] = value;
+    while (copy.length && !copy[copy.length - 1]) copy.pop();
+    setSettings({ ...settings, cardPlan: copy });
+  };
   // Remove one upcoming round: later rounds shift up one place.
   const removeRound = (index: number) => {
-    const p = plan.slice(); const c = counts.slice();
-    p.splice(index, 1); c.splice(index, 1);
+    const p = plan.slice(); const c = counts.slice(); const t = cards.slice();
+    p.splice(index, 1); c.splice(index, 1); t.splice(index, 1);
     while (c.length && c[c.length - 1] == null) c.pop();
     while (p.length && !p[p.length - 1]) p.pop();
+    while (t.length && !t[t.length - 1]) t.pop();
     setVisibleThrough(Math.max(0, lastRound - 1));
-    setSettings({ ...settings, effectPlan: p, winnerCountPlan: c });
+    setSettings({ ...settings, effectPlan: p, winnerCountPlan: c, cardPlan: t });
   };
+  const nextCard = plannedCard(settings, done);
 
   return (
     <fieldset className="department-settings effect-plan">
@@ -509,11 +519,12 @@ function DrawPlanEditor({ state, settings, setSettings }: {
         <div>
           <b>Lượt tiếp theo: {done + 1}</b>
           <span className="muted"> · {plannedWinnerCount(settings, done)} người trúng · sẽ phát <b className="gold-text">{effectName(next.effect)}</b>
-            {next.source === 'next' ? ' (chọn nhanh)' : next.source === 'plan' ? ' (theo kịch bản)' : ' (mặc định)'}</span>
+            {next.source === 'next' ? ' (chọn nhanh)' : next.source === 'plan' ? ' (theo kịch bản)' : ' (mặc định)'}
+            {plannedWinnerCount(settings, done) === 1 && <> · thẻ <b className="gold-text">{nextCard ? TIER_LABEL[nextCard] : 'ngẫu nhiên'}</b></>}</span>
         </div>
       </div>
       <table className="grid">
-        <thead><tr><th>Lượt</th><th>Số người trúng</th><th>Hiệu ứng</th><th>Sẽ phát</th><th aria-label="Xoá lượt"></th></tr></thead>
+        <thead><tr><th>Lượt</th><th>Số người trúng</th><th>Hiệu ứng</th><th>Thẻ</th><th>Sẽ phát</th><th aria-label="Xoá lượt"></th></tr></thead>
         <tbody>
           {Array.from({ length: lastRound - done }, (_, k) => {
             const i = done + k;
@@ -530,6 +541,13 @@ function DrawPlanEditor({ state, settings, setSettings }: {
                 <option value="">Theo mặc định</option>
                 {SINGLE_DRAW_CHOICES.map((c) => <option key={c} value={c}>{EFFECT_LABEL[c]}</option>)}
               </select></td>
+              {/* the card can be chosen for a round with one winner (a round with several winners shows their table, not a card) */}
+              <td>{(counts[i] ?? 1) === 1
+                ? <select className="draw-card" aria-label={'Thẻ lượt ' + (i + 1)} value={cards[i] ?? ''} onChange={(e) => setCard(i, e.target.value as CardPlanEntry)}>
+                    <option value="">Ngẫu nhiên</option>
+                    {TIERS.map((t) => <option key={t} value={t}>{TIER_LABEL[t]}</option>)}
+                  </select>
+                : <span className="muted small" title="Chọn thẻ chỉ áp dụng cho lượt 1 người trúng">—</span>}</td>
               <td className={p.source === 'default' ? 'muted' : undefined}>{effectName(p.effect)}{p.source === 'next' && <small className="warn"> · chọn nhanh</small>}</td>
               <td className="effect-plan-delete">
                 <button className="btn ghost small icon-only" onClick={() => removeRound(i)} disabled={lastRound - done <= 1}
@@ -548,7 +566,7 @@ function DrawPlanEditor({ state, settings, setSettings }: {
         <span className="muted small">{done > 0 ? `Đã quay ${done} lượt. ` : ''}Nhấn “Lưu cài đặt” để áp dụng kịch bản.</span>
         <button className="btn ghost small icon-only push-end" onClick={() => {
           setVisibleThrough(0);
-          setSettings({ ...settings, effectPlan: plan.slice(0, done), winnerCountPlan: counts.slice(0, done) });
+          setSettings({ ...settings, effectPlan: plan.slice(0, done), winnerCountPlan: counts.slice(0, done), cardPlan: cards.slice(0, done) });
         }}
           aria-label="Đưa các lượt sắp tới về mặc định" title="Đưa các lượt sắp tới về mặc định">
           <ResetIcon width={16} height={16} aria-hidden="true" />
