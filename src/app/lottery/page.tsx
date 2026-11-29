@@ -20,15 +20,54 @@ type OverlayApi = {
   destroy(): void;
   onReveal?: () => void;
   perfStart(meta: Record<string, unknown>): void;
-  perfReport(): Record<string, unknown> | null;
+  perfReport(stop?: boolean): Record<string, unknown> | null;
 };
 
-// After each draw, send what playback looked like on this machine (frame times, dropped frames, GPU)
-// to the server log, so stutter on show machines can be diagnosed from real numbers.
-const sendPerf = (engine: OverlayApi | null) => {
-  const report = engine?.perfReport();
-  if (report) void fetch('/api/perf', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(report), keepalive: true }).catch(() => {});
+/* ---------- playback trace, sent to the server log ---------- */
+// Stutter and freezes happen only on show machines, so each draw is measured there, from the moment
+// QUAY is pressed: the steps of the start (with their times), every frame's interval and long tasks,
+// and the overlay's own numbers. A part is sent every 2 s, so even a page that freezes leaves data.
+type Trace = { id: string; t0: number; marks: [string, number][]; secs: Record<number, [number, number]>; lt: [number, number][]; part: number; raf: number; timer: number; obs?: PerformanceObserver; last: number };
+let trace: Trace | null = null;
+const traceMark = (name: string) => { if (trace) trace.marks.push([name, Math.round(performance.now() - trace.t0)]); };
+const traceSend = (engine: OverlayApi | null, final: boolean) => {
+  const tr = trace;
+  if (!tr) return;
+  const body = JSON.stringify({
+    trace: tr.id, part: tr.part++, final, ms: Math.round(performance.now() - tr.t0), marks: tr.marks,
+    // per second since QUAY: [frames, longest frame ms]
+    secs: tr.secs, longTasks: tr.lt.slice(-40), overlay: engine?.perfReport(final) ?? null,
+  });
+  if (body.length < 30_000) void fetch('/api/perf', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body, keepalive: true }).catch(() => {});
+  if (final) {
+    cancelAnimationFrame(tr.raf);
+    clearInterval(tr.timer);
+    tr.obs?.disconnect();
+    trace = null;
+  }
 };
+const traceStart = (engine: OverlayApi | null) => {
+  if (trace) traceSend(engine, true);
+  const tr: Trace = { id: Math.random().toString(36).slice(2, 8), t0: performance.now(), marks: [], secs: {}, lt: [], part: 0, raf: 0, timer: 0, last: performance.now() };
+  trace = tr;
+  const tick = (now: number) => {
+    const sec = Math.floor((now - tr.t0) / 1000), iv = now - tr.last;
+    tr.last = now;
+    const b = tr.secs[sec] || (tr.secs[sec] = [0, 0]);
+    b[0]++;
+    if (iv > b[1]) b[1] = Math.round(iv);
+    tr.raf = requestAnimationFrame(tick);
+  };
+  tr.raf = requestAnimationFrame(tick);
+  try {
+    tr.obs = new PerformanceObserver((l) => { for (const e of l.getEntries()) tr.lt.push([Math.round(e.startTime - tr.t0), Math.round(e.duration)]); });
+    tr.obs.observe({ type: 'longtask' });
+  } catch { /* not supported */ }
+  tr.timer = window.setInterval(() => traceSend(engine, false), 2000);
+  // stop by itself after 60 s
+  window.setTimeout(() => { if (trace === tr) traceSend(engine, true); }, 60000);
+};
+const sendPerf = (engine: OverlayApi | null) => traceSend(engine, true);
 
 const wait = (ms: number) => new Promise<void>((r) => window.setTimeout(r, ms));
 
@@ -202,6 +241,8 @@ export default function LotteryPage() {
   const spin = useCallback(async () => {
     if (phaseRef.current !== 'idle') return;
     setPhase('loading');
+    traceStart(overlay.current);
+    traceMark('spin');
     if (pickSaving.current) await pickSaving.current;
     let p: DrawPlan;
     try {
@@ -209,6 +250,7 @@ export default function LotteryPage() {
       const body = await res.json();
       if (!res.ok) throw new Error(body.error || 'Không quay được.');
       p = body;
+      traceMark(`draw:${p.effect}`);
     } catch (error) {
       flash((error as Error).message || 'Không quay được.');
       setPhase('idle');
@@ -228,14 +270,19 @@ export default function LotteryPage() {
         data = effects.current[p.effect] = await response.json();
       }
       await loadCanvasFonts();
+      traceMark('fonts');
       if (p.winners.length === 1) await loadWinnerCardAssets();
+      traceMark('cardAssets');
       // play from memory: wait for the whole clip (if it does not arrive in time, stream it as before)
       const url = await Promise.race([loadClip(p.effect).catch(() => null), wait(30000).then(() => null)]);
+      traceMark(url ? 'clip:blob' : 'clip:stream');
       if (url) {
         for (let i = 0; i < 120 && video.src !== url; i++) await wait(16);
         if (video.readyState < 3) await Promise.race([new Promise((r) => video.addEventListener('canplay', r, { once: true })), wait(3000)]);
       }
+      traceMark(`ready:${video.readyState}`);
       engine.setup(data, p, show?.settings.title || '', Boolean(show?.settings.hideWinnerName));
+      traceMark('setup');
       engine.attach(video);
       engine.onReveal = p.winners.length === 1 ? reveal : undefined;
       video.currentTime = 0;
@@ -248,6 +295,7 @@ export default function LotteryPage() {
         await video.play();
       }
       playingSrc.current = video.src;
+      traceMark('playing');
       engine.perfStart({ effect: p.effect, winners: p.winners.length, source: video.src.startsWith('blob:') ? 'package' : 'stream', page: 'lottery' });
       setPhase('playing');
     } catch {

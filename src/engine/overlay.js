@@ -576,7 +576,9 @@ export class Overlay {
     this.finale(t, dt);
     this.fx.update(dt);
     this.drawShotGlows(ctx, t);
+    const f0 = pf ? performance.now() : 0;
     this.fx.draw(ctx);
+    if (pf) pf.fx.push(performance.now() - f0);
     if (this.final && this.winTex) {
       this.revealSteps(t, dt);
       this.drawFinal(ctx, t);
@@ -596,7 +598,7 @@ export class Overlay {
     this.perfStop();
     const v = this.video, q = v && v.getVideoPlaybackQuality ? v.getVideoPlaybackQuality() : null;
     const pf = this.perf = {
-      meta, video: v, t0: performance.now(), iv: [], work: [], slow: [], heavy: [], lt: [], waits: [],
+      meta, video: v, t0: performance.now(), iv: [], work: [], fx: [], slow: [], heavy: [], lt: [], waits: [],
       vFrames: 0, vGapMax: 0, vGaps: [], q0: q ? [q.totalVideoFrames, q.droppedVideoFrames] : null, lastNow: 0,
     };
     try {
@@ -616,18 +618,19 @@ export class Overlay {
     if (pf.video) pf.video.removeEventListener('waiting', pf.onWait);
     return pf;
   }
-  perfReport() {
-    const pf = this.perfStop();
+  // stop = false: the numbers so far, and keep measuring
+  perfReport(stop = true) {
+    const pf = stop ? this.perfStop() : this.perf;
     if (!pf || !pf.iv.length) return null;
     const stat = (a) => {
       const s = [...a].sort((x, y) => x - y), n = s.length, r = (x) => Math.round(x * 10) / 10;
       return { n, avg: r(s.reduce((x, y) => x + y, 0) / n), p50: r(s[n >> 1]), p95: r(s[Math.floor(n * 0.95)]), max: r(s[n - 1]) };
     };
     const v = pf.video, q = v && v.getVideoPlaybackQuality ? v.getVideoPlaybackQuality() : null;
+    // the GPU name from the sparks' own WebGL context (making another context every report would cost one)
     let gpu = '';
     try {
-      const g = document.createElement('canvas').getContext('webgl2') || document.createElement('canvas').getContext('webgl');
-      const ext = g && g.getExtension('WEBGL_debug_renderer_info');
+      const g = this.fx.gl && this.fx.gl.gl, ext = g && g.getExtension('WEBGL_debug_renderer_info');
       gpu = ext ? g.getParameter(ext.UNMASKED_RENDERER_WEBGL) : '';
     } catch { /* ignore */ }
     const secs = (performance.now() - pf.t0) / 1000;
@@ -635,7 +638,7 @@ export class Overlay {
       ...pf.meta,
       seconds: Math.round(secs * 10) / 10,
       fps: Math.round((pf.iv.length / secs) * 10) / 10,
-      frameMs: stat(pf.iv), overlayMs: stat(pf.work),
+      frameMs: stat(pf.iv), overlayMs: stat(pf.work), sparksMs: pf.fx.length ? stat(pf.fx) : null, sparks: this.fx.ps.length,
       over34: pf.iv.filter((x) => x > 34).length, over50: pf.iv.filter((x) => x > 50).length, over100: pf.iv.filter((x) => x > 100).length,
       slowFrames: pf.slow.slice(0, 40), heavyOverlay: pf.heavy.slice(0, 40), longTasks: pf.lt, videoWaits: pf.waits,
       video: q && pf.q0 ? { decoded: q.totalVideoFrames - pf.q0[0], dropped: q.droppedVideoFrames - pf.q0[1], shown: pf.vFrames, gapMax: Math.round(pf.vGapMax), gaps: pf.vGaps.slice(0, 40), w: v.videoWidth, h: v.videoHeight } : null,
