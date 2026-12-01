@@ -1,10 +1,11 @@
-export type Tier = 'water' | 'snake' | 'tiger' | 'rooster';
+export type Tier = 'water' | 'tiger' | 'rooster';
 /** Every winner-card design, in the order the admin previews them. */
-export const TIERS: Tier[] = ['water', 'snake', 'tiger', 'rooster'];
-export const TIER_LABEL: Record<Tier, string> = { water: 'Thủy Dương', snake: 'Linh Xà', tiger: 'Hỏa Hổ', rooster: 'Ngọc Kê' };
+export const TIERS: Tier[] = ['water', 'tiger', 'rooster'];
+export const TIER_LABEL: Record<Tier, string> = { water: 'Thủy Dương', tiger: 'Hỏa Hổ', rooster: 'Ngọc Kê' };
 export const isTier = (v: unknown): v is Tier => TIERS.includes(v as Tier);
-/** A round's card: one of the cards, or '' for a random one. */
-export type CardPlanEntry = Tier | '';
+export type FolkPrint = 'ruoc-rong';
+export const isFolkPrint = (value: unknown): value is FolkPrint => value === 'ruoc-rong';
+export type CardPlanEntry = Tier | FolkPrint | '';
 export type EffectId = 'effect1-female' | 'effect1-male' | 'effect2-female' | 'effect2-male' | 'effect3-female' | 'effect3-male';
 export const EFFECT_IDS: EffectId[] = ['effect1-female', 'effect1-male', 'effect2-female', 'effect2-male', 'effect3-female', 'effect3-male'];
 export type EffectMode = EffectId | 'alternate' | 'random';
@@ -39,7 +40,6 @@ export const isVideoQuality = (v: unknown): v is VideoQuality => VIDEO_QUALITIES
 export interface Settings {
   videoQuality: VideoQuality;
   departmentWeights?: Record<string, number>;
-  rewardDescription?: string;
   title: string;
   subtitle: string;
   effect: EffectMode;
@@ -49,7 +49,7 @@ export interface Settings {
   effectPlan?: EffectPlanEntry[];
   /** Per-draw winner count. Empty entries draw one winner. */
   winnerCountPlan?: (number | null)[];
-  /** Per-draw winner card, for rounds with one winner. Empty string = a random card. */
+  /** Per-draw artwork. Small rounds use cards and group rounds use a folk print. */
   cardPlan?: CardPlanEntry[];
   /** Show the small "CHẾ ĐỘ THỬ" badge on the projector while the test list is active (default on). */
   showModeBadge?: boolean;
@@ -109,8 +109,8 @@ export interface ShowState {
 
 export interface DrawPlan {
   cardColor: Tier;
+  folkPrint?: FolkPrint;
   drawId: string;
-  description: string;
   winner: Person;
   winners: Winner[];
   candidates: Person[];
@@ -146,10 +146,23 @@ export function plannedWinnerCount(settings: Settings, drawCount: number): numbe
   return settings.winnerCountPlan?.[drawCount] ?? 1;
 }
 
-/** The card chosen for a round, if it has one winner and a card was picked; null means a random card. */
+/** A one-person round ends on a winner card; any round with more winners ends on a folk print. */
+export const usesFolkPrint = (winnerCount: number) => winnerCount > 1;
+
+/** Only Pháo Hoa Đêm Xuân has films that carry its clip into the Rước rồng print, so group rounds play only it. */
+export const GROUP_DRAW_EFFECTS: EffectId[] = ['effect3-female', 'effect3-male'];
+export const GROUP_DRAW_CHOICES: (EffectId | 'random')[] = [...GROUP_DRAW_EFFECTS, 'random'];
+
+/** The group-round version of a choice: same Nam/Nữ, Pháo Hoa Đêm Xuân; 'random' stays a roll between the two. */
+export function groupDrawChoice(choice: EffectId | 'random'): EffectId | 'random' {
+  if (choice === 'random') return 'random';
+  return choice.endsWith('-male') ? 'effect3-male' : 'effect3-female';
+}
+
+/** Return the chosen card for a one-person reveal, or null for a random card. */
 export function plannedCard(settings: Settings, drawCount: number): Tier | null {
   const card = settings.cardPlan?.[drawCount];
-  return plannedWinnerCount(settings, drawCount) === 1 && isTier(card) ? card : null;
+  return isTier(card) ? card : null;
 }
 
 /**
@@ -157,9 +170,18 @@ export function plannedCard(settings: Settings, drawCount: number): Tier | null 
  * `effect` is concrete when it is predictable, or 'random' when the server will roll it.
  */
 export function plannedEffect(settings: Settings, drawCount: number): { effect: EffectId | 'random'; source: EffectSource } {
-  if (settings.nextEffect && isSingleDrawChoice(settings.nextEffect)) return { effect: settings.nextEffect, source: 'next' };
+  // Group rounds on the Rước rồng print always play Pháo Hoa Đêm Xuân: its films carry the clip into the print.
+  // A pick or script naming another effect keeps its Nam/Nữ and moves to Pháo Hoa Đêm Xuân.
+  const group = usesFolkPrint(plannedWinnerCount(settings, drawCount));
+  const fit = (choice: EffectId | 'random') => group ? groupDrawChoice(choice) : choice;
+  if (settings.nextEffect && isSingleDrawChoice(settings.nextEffect)) return { effect: fit(settings.nextEffect), source: 'next' };
   const scripted = settings.effectPlan?.[drawCount];
-  if (scripted && isSingleDrawChoice(scripted)) return { effect: scripted, source: 'plan' };
+  if (scripted && isSingleDrawChoice(scripted)) return { effect: fit(scripted), source: 'plan' };
   const mode = settings.effect;
-  return { effect: mode === 'alternate' ? EFFECT_IDS[drawCount % EFFECT_IDS.length] : mode, source: 'default' };
+  const effect = mode === 'alternate' ? EFFECT_IDS[drawCount % EFFECT_IDS.length] : mode;
+  if (group) {
+    const male = effect === 'random' ? drawCount % 2 === 1 : effect.endsWith('-male');
+    return { effect: male ? 'effect3-male' : 'effect3-female', source: 'default' };
+  }
+  return { effect, source: 'default' };
 }

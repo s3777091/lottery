@@ -11,3 +11,6 @@ public/videos/*.mp4
 .env*
 .deploy-credentials.txt
 !.env.example
+
+# Raw AI video takes (tools/ai-folk-films.cjs)
+tools/folk-takes/

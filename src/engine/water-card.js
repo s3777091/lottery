@@ -1,3 +1,5 @@
+import { WATER_REVEAL, waterCamera, prepareIce, drawIce, drawEyeDrop, departmentPose } from './water-ice.js';
+export { WATER_REVEAL, waterCamera };
 // Water-goat edition: static layers composited each frame through a WebGL liquid surface
 // (refraction, caustics, specular crests, lens droplets). Falls back to plain 2D without WebGL.
 export const WATER_W = 1320, WATER_H = 720;
@@ -26,49 +28,35 @@ function pond(x){
  }
  x.restore();
 }
-function lettering(x,o){
+const graphemes=value=>typeof Intl!=='undefined'&&Intl.Segmenter?Array.from(new Intl.Segmenter('vi',{granularity:'grapheme'}).segment(value),s=>s.segment):Array.from(value.normalize('NFC'));
+// Each letter's column on the card (card pixels), from the advance of the text up to it; spaces get none.
+function glyphRow(x,value,cy,size){
+ const left=550-x.measureText(value).width/2,out=[];let prefix='',a=left;
+ for(const ch of graphemes(value)){prefix+=ch;const b=left+x.measureText(prefix).width;if(ch.trim())out.push({x0:a+110,x1:b+110,cy:cy+130,size});a=b;}
+ return out;
+}
+// glyphs: when given, collects the letters of the rows drawn (for the reveal, which raises them one by one).
+function lettering(x,o,glyphs){
  x.shadowColor='#000d17';x.shadowBlur=10;
- function text(value,cy,size,color,maxWidth=640){if(!value)return;x.textAlign='center';x.textBaseline='middle';do{x.font='700 '+size+'px "Be Vietnam Pro", sans-serif';if(x.measureText(String(value)).width<=maxWidth)break;size--;}while(size>1);x.fillStyle=color;x.fillText(String(value),550,cy);}
+ function text(value,cy,size,color,maxWidth=640){if(!value)return 0;x.textAlign='center';x.textBaseline='middle';do{x.font='700 '+size+'px "Be Vietnam Pro", sans-serif';if(x.measureText(String(value)).width<=maxWidth)break;size--;}while(size>1);x.fillStyle=color;x.fillText(String(value),550,cy);if(glyphs)glyphs.push(glyphRow(x,String(value),cy,size));return x.measureText(String(value)).actualBoundingBoxRight;}
  text(o.name,218,69,'#efffff');text(o.vietnameseName,287,32,'#8fe9f2');
  const value=String(o.description||'').trim();let size=24,lines=[];
  if(value){do{lines=[];let line='';x.font='700 '+size+'px "Be Vietnam Pro", sans-serif';for(const word of value.split(/\s+/)){const next=line?line+' '+word:word;if(line&&x.measureText(next).width>600){lines.push(line);line=word;}else line=next;}if(line)lines.push(line);if(lines.length<=2&&lines.every(v=>x.measureText(v).width<=600))break;size--;}while(size>1);lines.forEach((v,i)=>text(v,346+(i-(lines.length-1)/2)*29,size,'#dbf8ff',600));}
- text(o.info,411,28,'#c8edfa');
+ return text(o.info,411,28,'#c8edfa');
 }
 /** @returns {{canvas: HTMLCanvasElement, w: number, h: number, layers: object}} */
 export function waterWinnerCard(o,scale=1){
  const [bg,bx]=layer(scale);pond(bx);
  // live: the show's reveal raises the names out of the water, so they get a layer of their own
- const [text,tx]=layer(scale);lettering(tx,o.live?{...o,name:'',vietnameseName:''}:o);
- let name=null;if(o.live){const [nc,nx]=layer(scale);lettering(nx,{name:o.name,vietnameseName:o.vietnameseName});name=nc;}
+ const [text,tx]=layer(scale);const right=lettering(tx,o.live?{...o,name:'',vietnameseName:''}:o);
+ let name=null,glyphs=null;if(o.live){const [nc,nx]=layer(scale);const rows=[];lettering(nx,{name:o.name,vietnameseName:o.vietnameseName},rows);name=nc;glyphs=letterSchedule(rows);}
  // Red: water surface extent. Green: softened copy that raises a meniscus against the rail.
  const [mask,mx]=layer(scale);mx.fillStyle='#000';mx.fillRect(-110,-130,WATER_W,WATER_H);rim(mx,22);mx.fillStyle='#f00';mx.fill();
  mx.globalCompositeOperation='lighter';mx.filter='blur(16px)';rim(mx,30);mx.fillStyle='#0f0';mx.fill();mx.filter='none';
  const [orn,ox]=layer(scale,false);if(ornament)ox.drawImage(ornament,8,8,1304,688);
  const [canvas,x]=layer(scale,false);x.drawImage(bg,0,0,WATER_W,WATER_H);x.drawImage(text,0,0,WATER_W,WATER_H);
- layers={bg,text,mask,orn,scale,name};
+ layers={bg,text,mask,orn,scale,name,glyphs,hit:{x:660+right,y:551},ice:null,flowTime:null,flowValue:0};
  return {canvas,w:WATER_W,h:WATER_H,layers};
-}
-// Small articulated koi, drawn into their own layer and refracted beneath the surface.
-function koi(ctx,cx,cy,angle,size,time,variant){
- ctx.save();ctx.translate(cx,cy);ctx.rotate(angle);ctx.scale(size,size);
- const beat=Math.sin(time*6+variant*2)*.35;
- ctx.fillStyle='#fff8df99';ctx.beginPath();ctx.ellipse(-3,-8,12,5,-.6+beat*.3,0,Math.PI*2);ctx.fill();ctx.beginPath();ctx.ellipse(-3,8,12,5,.6-beat*.3,0,Math.PI*2);ctx.fill();
- ctx.save();ctx.translate(-24,0);ctx.rotate(beat);ctx.beginPath();ctx.moveTo(5,0);ctx.bezierCurveTo(-7,-4,-15,-15,-22,-13);ctx.quadraticCurveTo(-15,0,-22,13);ctx.bezierCurveTo(-12,15,-6,3,5,0);ctx.fillStyle=variant%2?'#ff9149cc':'#e8faffcc';ctx.fill();ctx.restore();
- const body=linear(ctx,['#c0d9de','#fff9e5','#c6dbe5'],0,-10,0,10);
- ctx.beginPath();ctx.moveTo(25,0);ctx.bezierCurveTo(23,-11,-2,-14,-26,0);ctx.bezierCurveTo(-2,14,23,11,25,0);ctx.fillStyle=body;ctx.fill();
- ctx.save();ctx.clip();ctx.fillStyle=variant%2?'#f6a424':'#f54d2b';
- for(const [px,py,rx,ry] of [[13,-3,9,7],[-6,4,8,6],[-17,-4,5,4]]){ctx.beginPath();ctx.ellipse(px,py,rx,ry,.4,0,Math.PI*2);ctx.fill();}
- if(variant%3===0){ctx.fillStyle='#18334b';ctx.beginPath();ctx.ellipse(0,-4,5,4,-.3,0,Math.PI*2);ctx.fill();}ctx.restore();
- ctx.fillStyle='#142634';ctx.beginPath();ctx.arc(19,-4,1.3,0,Math.PI*2);ctx.fill();
- ctx.beginPath();ctx.moveTo(-14,0);ctx.quadraticCurveTo(1,-3,17,0);ctx.strokeStyle='#fffdf477';ctx.lineWidth=1;ctx.stroke();ctx.restore();
-}
-function school(x,time){
- x.setTransform(.5,0,0,.5,0,0);x.clearRect(0,0,WATER_W,WATER_H);x.translate(110,130);
- for(const i of [0,2,5]){
-   const t=time*(.19+i%3*.025)+i*1.13,rx=i%2?392:360,ry=i%2?158:182;
-   x.globalAlpha=.75+(i%3)*.1;koi(x,550+Math.cos(t)*rx,260+Math.sin(t)*ry,Math.atan2(Math.cos(t)*ry,-Math.sin(t)*rx),.72+(i%3)*.16,time,i);
- }
- x.globalAlpha=1;
 }
 // Lens droplets: splash arcs off the plume and horn, bubbles rising along the sides, resting dew.
 function droplets(time){
@@ -88,10 +76,8 @@ const DROPS=18;
 const VERT='attribute vec2 a;varying vec2 vUv;void main(){vUv=vec2(a.x*.5+.5,.5-a.y*.5);gl_Position=vec4(a,0.,1.);}';
 const FRAG=`precision highp float;
 varying vec2 vUv;
-uniform sampler2D uBg,uText,uKoi,uOrn,uMask,uName;
-uniform float uTime,uFlow,uFreeze,uCrack,uShatter,uRise,uGlint,uGlow,uLive,uDeptY,uDeptS,uDeptFlash;
-// where the department sits, and so where it strikes the ice
-const vec2 HIT=vec2(660.,541.);
+uniform sampler2D uBg,uText,uOrn,uMask,uName;
+uniform float uTime,uFlow,uAnimating;
 uniform vec4 uDrops[${DROPS}];
 const vec2 SIZE=vec2(${WATER_W}.,${WATER_H}.);
 const vec3 V=vec3(0.,0.,1.);
@@ -110,10 +96,6 @@ vec2 cell(vec2 p){float n=hash(p);return vec2(n,hash(p+n+17.));}
 float voronoi(vec2 p,float t){vec2 i=floor(p),f=fract(p);float d1=8.,d2=8.;
  for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){vec2 g=vec2(float(x),float(y));vec2 o=.5+.42*sin(t+6.2831*cell(i+g));float d=length(g+o-f);if(d<d1){d2=d1;d1=d;}else if(d<d2)d2=d;}
  return d2-d1;}
-// Ice shards: the edge distance, a random number, and the centre of the shard p falls in (in cell units).
-vec4 iceVor(vec2 x){vec2 i=floor(x),f=fract(x);float d1=8.,d2=8.;vec2 id=vec2(0.),c=vec2(0.);
- for(int y=-1;y<=1;y++)for(int k=-1;k<=1;k++){vec2 g=vec2(float(k),float(y));vec2 o=.15+.7*cell(i+g);float d=length(g+o-f);if(d<d1){d2=d1;d1=d;id=i+g;c=i+g+o;}else if(d<d2)d2=d;}
- return vec4(d2-d1,hash(id+3.7),c);}
 void main(){
  vec2 p=vUv*SIZE;
  float inside=tex(uMask,p).r;
@@ -130,61 +112,18 @@ void main(){
  vec2 cq=p/88.+N.xy*1.4;
  float c=pow(1.-smoothstep(0.,.16,voronoi(cq,uFlow*.8)),3.)+.6*pow(1.-smoothstep(0.,.14,voronoi(cq*1.7+3.1,-uFlow*.6)),3.);
  col.rgb+=c*vec3(.5,.92,1.)*.2*inside*(1.-.75*zone)*col.a;
- vec4 k=tex(uKoi,p+off*1.6);
- float shadow=tex(uKoi,p+off*1.3+vec2(-9.,15.)).a;
- col.rgb*=1.-.45*shadow*inside;
- k*=inside;k.rgb=mix(k.rgb,k.a*vec3(.15,.42,.52),.3);
- col=k+(1.-k.a)*col;
- // a live card's department is drawn later, over the ice
- if(uLive<.5){vec4 t=tex(uText,p+N.xy*3.*inside);col=t+(1.-t.a)*col;}
- // the names rise out of the deep: lower, bent by the water and tinted by it, until they reach the surface
- float rk=uRise;
- vec4 nm=tex(uName,p+vec2(0.,(1.-rk)*170.)+N.xy*(3.+26.*(1.-rk))*inside);
- nm.rgb=mix(nm.rgb,nm.a*vec3(.12,.4,.55),(1.-rk)*.75);
- nm*=smoothstep(0.,.45,rk);
- col=nm+(1.-nm.a)*col;
+ if(uAnimating<.5){
+  vec4 t=tex(uText,p+N.xy*3.*inside),name=tex(uName,p);
+  col=t+(1.-t.a)*col;col=name+(1.-name.a)*col;
+ }
  // Surface: hard key glints, a warm gold rim light, and white crests on the steepest faces.
  float s1=max(dot(N,normalize(L1+V)),0.),s2=max(dot(N,normalize(L2+V)),0.);
  vec3 light=vec3(1.)*(pow(s1,520.)*1.6+pow(s1,70.)*.14)+vec3(1.,.82,.5)*pow(s2,260.)*.6+vec3(.78,.96,1.)*smoothstep(.26,.55,slope)*.28;
  col.rgb+=light*inside*mix(1.,.4,zone)*col.a;
- // Ice: frost creeps in from the rim, cracks spread from the centre, then the shards fall away one by one.
- if(uFreeze>0.){
-  float ell=length((p-vec2(660.,392.))/vec2(470.,215.)),fr=fbm(p/55.);
-  float cover=smoothstep(-.05,.03,uFreeze*1.4-((1.-ell)+fr*.4))*inside;
-  vec4 iv=iceVor(p/105.);
-  float order=length((iv.zw*105.-HIT)*vec2(1.,1.4))/720.*.65+iv.y*.35;
-  cover*=1.-smoothstep(order,order+.1,uShatter);
-  if(cover>0.){
-   float frost=fbm(p/16.+7.)*.6+fbm(p/5.)*.4;
-   vec3 ice=mix(col.rgb,vec3(.72,.9,1.),.5+.25*frost)+vec3(.9,.97,1.)*pow(frost,4.)*.6;
-   ice+=vec3(.8,.95,1.)*smoothstep(.55,.9,fbm(p/9.+fr*3.))*.25*smoothstep(.5,1.,ell);
-   vec2 sp=floor(p/3.);
-   ice+=pow(hash(sp),40.)*(.5+.5*sin(uTime*6.+hash(sp+1.)*30.))*1.5;
-   ice+=vec3(.9,.97,1.)*exp(-pow((p.x+p.y*.5-uGlint)/60.,2.))*.45;
-   float reach=uCrack*900.*(.75+.5*fr);
-   float vis=smoothstep(reach,reach-60.,length((p-HIT)*vec2(1.,1.5)));
-   // a shard about to go loosens first: the cracks round it open wider
-   float loosen=smoothstep(order-.22,order,uShatter);
-   float line=(1.-smoothstep(0.,.05+.07*loosen,iv.x))*max(vis,loosen);
-   float fine=(1.-smoothstep(0.,.04,iceVor(p/38.+3.3).x))*vis*smoothstep(.3,1.,fr+.3)*.55;
-   ice=mix(ice,vec3(.02,.1,.16),line*.5);
-   ice+=vec3(.75,.95,1.)*(line*.9+fine*.5)*(1.+.4*sin(uTime*9.)+uGlow*1.6);
-   // light welling up from below through the cracks, brightest at the centre where the name waits
-   float halo=(1.-smoothstep(0.,.2,iv.x))*vis*uGlow*(1.-smoothstep(.2,1.1,length((p-vec2(660.,380.))/vec2(420.,190.))));
-   ice+=vec3(.55,.9,1.)*halo*.9;
-   ice+=vec3(.6,.9,1.)*smoothstep(order-.12,order,uShatter)*.5;
-   col.rgb=mix(col.rgb,ice*col.a,cover*.88);
-  }
- }
+ if(uAnimating>.5){gl_FragColor=vec4(min(col.rgb,vec3(col.a)),col.a);return;}
  // Ornament: liquid parts shimmer and pick up a slowly orbiting light from their own relief.
  float v=(p.y-8.)/688.,u=(p.x-8.)/1304.;
  vec2 op=p+vec2(uTime>0.?sin(uTime*1.7-v*7.)*3.5*sin(clamp(v,0.,1.)*3.1416)*smoothstep(.69,.74,u):0.,0.);
- // the department, riding over the ice: lifted, slammed down, squashed by the blow and lit by it
- if(uLive>.5){
-  vec4 t=tex(uText,HIT+(p-HIT-vec2(0.,uDeptY))/uDeptS);
-  t.rgb+=t.a*vec3(.7,.95,1.)*uDeptFlash;
-  col=t+(1.-t.a)*col;
- }
  vec4 o0=tex(uOrn,op);
  op+=N.xy*3.*smoothstep(.02,.2,o0.b-o0.r);
  vec4 o=tex(uOrn,op);
@@ -221,14 +160,13 @@ function createRenderer(){
  g.useProgram(prog);g.bindBuffer(g.ARRAY_BUFFER,g.createBuffer());g.bufferData(g.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,1,1]),g.STATIC_DRAW);
  const a=g.getAttribLocation(prog,'a');g.enableVertexAttribArray(a);g.vertexAttribPointer(a,2,g.FLOAT,false,0,0);
  g.pixelStorei(g.UNPACK_PREMULTIPLY_ALPHA_WEBGL,true);
- const units={};['uBg','uText','uKoi','uOrn','uMask','uName'].forEach((name,i)=>{
+ const units={};['uBg','uText','uOrn','uMask','uName'].forEach((name,i)=>{
    const t=g.createTexture();g.activeTexture(g.TEXTURE0+i);g.bindTexture(g.TEXTURE_2D,t);
    for(const [k,v] of [[g.TEXTURE_MIN_FILTER,g.LINEAR],[g.TEXTURE_MAG_FILTER,g.LINEAR],[g.TEXTURE_WRAP_S,g.CLAMP_TO_EDGE],[g.TEXTURE_WRAP_T,g.CLAMP_TO_EDGE]])g.texParameteri(g.TEXTURE_2D,k,v);
    g.uniform1i(g.getUniformLocation(prog,name),i);units[name]=i;
  });
- const koiCanvas=document.createElement('canvas');koiCanvas.width=WATER_W/2;koiCanvas.height=WATER_H/2;
- const r={canvas,g,units,koi:koiCanvas.getContext('2d'),uTime:g.getUniformLocation(prog,'uTime'),uDrops:g.getUniformLocation(prog,'uDrops'),layers:null};
- for(const u of ['uFlow','uFreeze','uCrack','uShatter','uRise','uGlint','uGlow','uLive','uDeptY','uDeptS','uDeptFlash'])r[u]=g.getUniformLocation(prog,u);
+ const r={canvas,g,units,uTime:g.getUniformLocation(prog,'uTime'),uDrops:g.getUniformLocation(prog,'uDrops'),layers:null};
+ for(const u of ['uFlow','uAnimating'])r[u]=g.getUniformLocation(prog,u);
  canvas.addEventListener('webglcontextlost',event=>{event.preventDefault();renderer=undefined;});
  return r;
 }
@@ -243,81 +181,96 @@ function flatOrnament(ctx,time,width,height){
    ctx.drawImage(ornament,split,sy,sw-split,eh,dx+dw*split/sw+sway,dy+dh*f,dw*(sw-split)/sw,dh*eh/sh);
  }ctx.restore();
 }
-/* ---------- the reveal: the pond freezes over under the department; the department slams down on the ice, again
-   and again, cracking it wider each time, until the last blow breaks it and the name rises up out of the water ---------- */
-// Seconds after the card arrives. freeze→frozen: frost creeps in from the rim and the water stops; hits: the
-// department's blows, each harder; hold: it rises high for the last blow (light now glows up through the cracks);
-// shatter: the last blow, and the ice gives way shard by shard; rise: the name starts up from below; name: it is at
-// the surface; calm: the water flows freely again.
-export const WATER_REVEAL={freeze:1.3,frozen:2.7,hits:[2.9,3.6,4.3,4.8],hold:5.0,shatter:5.5,rise:7.0,name:8.0,calm:8.6};
-// Each blow: [when, how high the department lifts before it (px), how long it takes to lift, how hard, crack after it].
-const HITS=[[2.9,14,.3,.35,.15],[3.6,22,.3,.55,.3],[4.3,28,.25,.7,.5],[4.8,34,.25,.85,.72],[5.5,60,.5,1.2,1]];
-// the ice comes away slowly, a piece at a time, over this many seconds
-const SHATTER_FOR=3.0;
-const WR=WATER_REVEAL,clamp01=v=>v<0?0:v>1?1:v,easeOut=k=>1-(1-clamp01(k))**3,smooth=k=>{k=clamp01(k);return k*k*(3-2*k);};
-const hash=n=>{const v=Math.sin(n*127.1+311.7)*43758.5453;return v-Math.floor(v);};
-// How fast the water moves: it slows to a stop as it freezes and starts again once the ice is gone.
-const flowSpeed=age=>age===undefined?1:age<WR.shatter?1-smooth((age-WR.freeze)/(WR.frozen-WR.freeze)):smooth((age-WR.shatter)/(WR.calm-WR.shatter));
-// The department's pose: it lifts before each blow, slams down, is squashed by the impact and flashes with it.
-function deptPose(age){
- let y=0,s=1,flash=0;
- for(const [t,lift,wind,hard] of HITS){
-  if(age>=t-wind&&age<t){const k=easeInOutQ((age-t+wind)/wind);y=-lift*k;s=1+.002*lift*k;if(t===WR.shatter)y+=Math.sin(age*45)*1.6*k;}
-  else if(age>=t&&age<t+.06){const k=(age-t)/.06;y=-lift*(1-k*k);s=1+.002*lift*(1-k);}
-  if(age>=t){const a=age-t;flash=Math.max(flash,Math.exp(-a*7)*hard);if(a>=.06)s*=1-.07*hard*Math.exp(-(a-.06)*12);}
+function clipPond(ctx){
+ ctx.translate(110,130);rim(ctx,22);ctx.clip();ctx.translate(-110,-130);
+}
+const clamp01 = value => Math.max(0, Math.min(1, value));
+const smooth = value => { const t = clamp01(value); return t*t*(3-2*t); };
+let emptyName;
+
+// How long one letter takes to surface.
+const LETTER_RISE=.42;
+// Each letter gets a strip of the name layer: its own column (a space goes to the letter before it, the row's ends
+// get room for the shadow) and its own row's band. The first letter surfaces alone, then the rest follow in turn.
+function letterSchedule(rows){
+ rows=rows.filter(row=>row.length);
+ const W=WATER_REVEAL,out=[];
+ rows.forEach((row,r)=>{
+   const {cy,size}=row[0],above=rows[r-1]?.[0].cy,below=rows[r+1]?.[0].cy;
+   const top=above===undefined?cy-size*.95-14:(above+cy)/2,bottom=below===undefined?cy+size*.8+14:(cy+below)/2;
+   row.forEach((g,i)=>out.push({x0:i?g.x0:g.x0-18,x1:i<row.length-1?row[i+1].x0:g.x1+18,top,bottom,cy,size,t:0}));
+ });
+ const step=Math.min(.09,(W.name-LETTER_RISE-W.rest)/Math.max(1,out.length-2));
+ out.forEach((g,i)=>{g.t=i?W.rest+(i-1)*step:W.rise;});
+ return out;
+}
+const outBack=k=>{const c=1.9,u=k-1;return 1+(c+1)*u*u*u+c*u*u;};
+function drawLetters(ctx,L,age){
+ for(const g of L.glyphs){
+   const k=clamp01((age-g.t)/LETTER_RISE);if(k<=0)continue;
+   ctx.save();ctx.globalAlpha*=smooth(k/.55);ctx.translate(0,46*(1-outBack(k)));
+   ctx.beginPath();ctx.rect(g.x0,g.top,g.x1-g.x0,g.bottom-g.top);ctx.clip();
+   ctx.drawImage(L.name,0,0,WATER_W,WATER_H);ctx.restore();
+   // where the letter breaks the surface, a ring opens on the water
+   if(k<1){
+     const rx=(g.x1-g.x0)*(.45+1.2*k)+6;
+     ctx.save();ctx.globalAlpha*=.6*(1-k)*smooth(k/.12);ctx.strokeStyle='#c8f6ff';ctx.lineWidth=1.6;
+     ctx.beginPath();ctx.ellipse((g.x0+g.x1)/2,g.cy+g.size*.42,rx,rx*.24,0,0,Math.PI*2);ctx.stroke();ctx.restore();
+   }
  }
- return {y,s,flash};
 }
-function reveal(age,live){
- if(age===undefined)return {freeze:0,crack:0,shatter:0,rise:1,glint:-9999,glow:0,live,dept:{y:0,s:1,flash:0}};
- // each blow cracks the ice further; between the last two the cracks keep creeping
- let crack=0,prev=0;for(const h of HITS){crack+=(h[4]-prev)*easeOut((age-h[0])/.12);prev=h[4];}
- crack+=.08*smooth((age-WR.hits[3])/(WR.shatter-WR.hits[3]))*(1-smooth((age-WR.shatter)/.1));
- // light from below, swelling through the cracks until the ice breaks
- const glow=smooth((age-WR.hits[1])/(WR.shatter-WR.hits[1]))*(1-smooth((age-WR.shatter)/.7));
- return {freeze:smooth((age-WR.freeze)/(WR.frozen-WR.freeze)),crack,shatter:Math.min(1.2,Math.max(0,(age-WR.shatter)/SHATTER_FOR*1.2)),rise:easeOut((age-WR.rise)/(WR.name-WR.rise)),glint:(age-WR.frozen+.1)/.8*1800-300,glow,live,dept:deptPose(age)};
-}
-// The camera: it creeps in on the department as the ice takes the pond, jolts with every blow, holds still while the
-// department rises for the last one, then is punched back when the ice gives way and drifts out again.
-export function waterCamera(age){
- let z=1+.1*easeInOutQ((age-WR.freeze)/(WR.shatter-WR.freeze));
- if(age>=WR.shatter){const hit=clamp01((age-WR.shatter)/.12),out=easeInOutQ((age-WR.shatter-.12)/1.4);z=1+.1*(1-hit)-.03*hit*(1-out);}
- let shake=0;for(const [t,,,hard] of HITS)if(age>=t)shake=Math.max(shake,Math.exp(-(age-t)*(t===WR.shatter?4:9))*hard*.8);
- return {z,fx:.5,fy:.64,shake};
-}
-function easeInOutQ(k){k=clamp01(k);return k<.5?4*k*k*k:1-(-2*k+2)**3/2;}
-// Shards of ice tumbling off the card as the pond breaks up, in the same order as the shader clears them.
-function shards(ctx,age){
- if(age===undefined||age<WR.shatter||age>WR.shatter+SHATTER_FOR+2.2)return;
+
+function drawReveal(ctx,L,age){
+ const W=WATER_REVEAL;
+ if(!L.ice){
+   const [ice,ix]=layer(L.scale,false);
+   L.ice=prepareIce(ice,ix,clipPond,L.hit);
+ }
+ if(L.glyphs?.length)drawLetters(ctx,L,age);
+ else{
+   const rise=smooth((age-W.rise)/(W.name-W.rise));
+   if(rise>0){
+     ctx.save();ctx.globalAlpha*=rise;
+     ctx.drawImage(L.name,0,42*(1-rise),WATER_W,WATER_H);ctx.restore();
+   }
+ }
+ drawIce(ctx,age,L.ice,clipPond);
+ const {lift,angle}=departmentPose(age);
  ctx.save();
- for(let i=0;i<46;i++){
-  const a=hash(i*3.7)*Math.PI*2,d=Math.sqrt(hash(i*5.1)),x0=660+Math.cos(a)*d*430,y0=380+Math.sin(a)*d*190;
-  const order=Math.hypot(x0-660,(y0-541)*1.4)/720*.65+hash(i*9.3)*.35,t0=WR.shatter+order*SHATTER_FOR/1.2,t=age-t0,life=2.0;
-  if(t<0||t>life)continue;
-  // each piece hangs a moment, tips, then sinks away slowly
-  const fall=Math.max(0,t-.2),q=t/life,x=x0+(x0-660)*.08*fall+Math.sin(i)*12*fall,y=y0+10*fall+150*fall*fall,r=10+hash(i*2.9)*22;
-  ctx.save();ctx.globalAlpha=Math.min(1,t*5)*(1-q)*.9;ctx.translate(x,y);ctx.rotate(hash(i)*6+(hash(i*4.4)-.5)*(.3*Math.min(1,t*5)+fall*3));
-  ctx.beginPath();ctx.moveTo(-r,-r*.3);ctx.lineTo(r*.2,-r*.8);ctx.lineTo(r,r*.1);ctx.lineTo(-r*.1,r*.7);ctx.closePath();
-  const g=ctx.createLinearGradient(-r,-r,r,r);g.addColorStop(0,'rgba(240,252,255,.95)');g.addColorStop(.5,'rgba(150,215,240,.75)');g.addColorStop(1,'rgba(90,170,215,.6)');
-  ctx.fillStyle=g;ctx.fill();ctx.strokeStyle='rgba(255,255,255,.9)';ctx.lineWidth=1.2;ctx.stroke();
-  ctx.restore();
- }
- ctx.restore();
+ ctx.translate(L.hit.x,L.hit.y+lift);ctx.rotate(angle);ctx.translate(-L.hit.x,-L.hit.y);
+ ctx.drawImage(L.text,0,0,WATER_W,WATER_H);ctx.restore();
+ ctx.drawImage(L.orn,0,0,WATER_W,WATER_H);
+ drawEyeDrop(ctx,age);
 }
-let flow={time:null,value:0},emptyName;
-// Draws the whole animated water card (surface, koi, ornament, droplets) over the static base.
-// age: seconds since the card arrived, for the show's reveal; card: the card whose layers to show.
+
 export function waterForeground(ctx,time,width,height,age,card){
  if(renderer===undefined){try{renderer=createRenderer();}catch(error){console.warn('Water card shader unavailable',error);renderer=null;}}
  const L=card?.layers||layers;
- if(!renderer||!L)return flatOrnament(ctx,time,width,height);
- const r=renderer,g=r.g,m=ctx.getTransform();
- // the water's own clock, which the frost slows to a stop
- if(age===undefined||flow.time===null||time<flow.time||time-flow.time>.5)flow.value=age===undefined?time:flow.value||time;
- else flow.value+=(time-flow.time)*flowSpeed(age);
- flow.time=time;
+ if(!L)return flatOrnament(ctx,time,width,height);
+ const animating=L.name && age!==undefined && age<WATER_REVEAL.calm;
+ ctx.save();ctx.scale(width/WATER_W,height/WATER_H);
+ if(renderer){
+   drawWater(ctx,time,age,L,animating);
+ }else{
+   ctx.drawImage(L.bg,0,0,WATER_W,WATER_H);
+   if(!animating){
+     ctx.drawImage(L.text,0,0,WATER_W,WATER_H);
+     if(L.name)ctx.drawImage(L.name,0,0,WATER_W,WATER_H);
+     flatOrnament(ctx,time,WATER_W,WATER_H);
+   }
+ }
+ if(animating)drawReveal(ctx,L,age);
+ ctx.restore();
+}
+
+function drawWater(ctx,time,age,L,animating){
+ const r=renderer,g=r.g,m=ctx.getTransform(),W=WATER_REVEAL;
+ const speed=age===undefined?1:1-smooth(age/W.frozen)+smooth((age-W.shatter)/(W.calm-W.shatter));
+ if(L.flowTime===null || time<L.flowTime || time-L.flowTime>.5)L.flowValue=time;
+ else L.flowValue+=(time-L.flowTime)*speed;
+ L.flowTime=time;
  // Render at roughly the on-screen resolution, stepped so the intro zoom rarely reallocates.
- const scale=Math.min(L.scale,Math.max(.4,Math.ceil(Math.hypot(m.a,m.b)*width/WATER_W*5)/5));
+ const scale=Math.min(L.scale,Math.max(.4,Math.ceil(Math.hypot(m.a,m.b)*5)/5));
  const cw=Math.round(WATER_W*scale),ch=Math.round(WATER_H*scale);
  if(r.canvas.width!==cw||r.canvas.height!==ch){r.canvas.width=cw;r.canvas.height=ch;}
  g.viewport(0,0,cw,ch);
@@ -326,14 +279,10 @@ export function waterForeground(ctx,time,width,height,age,card){
    if(!emptyName){emptyName=document.createElement('canvas');emptyName.width=emptyName.height=1;}
    upload(r,'uName',L.name||emptyName);r.layers=L;
  }
- school(r.koi,flow.value);upload(r,'uKoi',r.koi.canvas);
- const v=reveal(age,L.name?1:0);
- g.uniform1f(r.uTime,time);g.uniform1f(r.uFlow,flow.value);g.uniform4fv(r.uDrops,droplets(time));
- g.uniform1f(r.uFreeze,v.freeze);g.uniform1f(r.uCrack,v.crack);g.uniform1f(r.uShatter,v.shatter);g.uniform1f(r.uRise,v.rise);g.uniform1f(r.uGlint,v.glint);g.uniform1f(r.uGlow,v.glow);
- g.uniform1f(r.uLive,v.live);g.uniform1f(r.uDeptY,v.dept.y);g.uniform1f(r.uDeptS,v.dept.s);g.uniform1f(r.uDeptFlash,v.dept.flash);
+ g.uniform1f(r.uTime,time);g.uniform1f(r.uFlow,L.flowValue);g.uniform1f(r.uAnimating,animating?1:0);
+ if(!animating)g.uniform4fv(r.uDrops,droplets(time));
  g.clearColor(0,0,0,0);g.clear(g.COLOR_BUFFER_BIT);g.drawArrays(g.TRIANGLE_STRIP,0,4);
- ctx.drawImage(r.canvas,0,0,width,height);
- ctx.save();ctx.scale(width/WATER_W,height/WATER_H);shards(ctx,age);ctx.restore();
+ ctx.drawImage(r.canvas,0,0,WATER_W,WATER_H);
 }
 
 

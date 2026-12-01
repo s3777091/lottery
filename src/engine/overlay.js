@@ -5,7 +5,7 @@
  * written, follows the camera, and dissolves into gold dust exactly when the original text does.
  * A single winner's card returns at the end, zooming out over the moon.
  */
-import { winnerCard, drawWinnerCardEffect, drawWinnerCardBackground, drawWinnerCardForeground, drawWinnerCardStill, drawNameSweep, LIVE_REVEALS, TIGER_REVEAL, WATER_REVEAL, ROOSTER_REVEAL, roosterPoints, tigerFront, tigerMouth, tigerRoarStrength } from './winner-card';
+import { winnerCard, drawWinnerCardEffect, drawWinnerCardBackground, drawWinnerCardForeground, drawNameSweep, LIVE_REVEALS, TIGER_REVEAL, createRevealSound, tigerFlame, tigerMouth, tigerRoarStrength } from './winner-card';
 import { L } from './util';
 import { FX, M, COLORS } from './fx';
 
@@ -14,7 +14,6 @@ const { rand, TAU } = L;
 const TIER = {
   rooster: { rgb: '120,197,187', css: '#78c5bb', fx: 'gold' },
   tiger: { rgb: '255,106,74', css: '#ff8a5c', fx: 'gold' },
-  snake: { rgb: '112,140,255', css: '#a9b6ff', fx: 'blue' },
   water: { rgb: '128,232,245', css: '#80e8f5', fx: 'blue' },
 };
 
@@ -255,6 +254,8 @@ export class Overlay {
   start(video, onReveal, onClipEnd) {
     this.detach();
     this.video = video;
+    // a one-winner live reveal plays its card's own sound, on the card's beats
+    if (LIVE_REVEALS[this.plan.cardColor] && this.plan.winners.length === 1) this.revealSound = createRevealSound(this.plan.cardColor);
     const now = performance.now();
     this.startedAt = now - video.currentTime * 1000;
     this.mediaTime = video.currentTime;
@@ -284,6 +285,8 @@ export class Overlay {
     cancelAnimationFrame(this.raf);
     clearInterval(this.timer);
     if (this.video && this.vfc != null) this.video.cancelVideoFrameCallback(this.vfc);
+    this.revealSound?.stop();
+    this.revealSound = null;
     this.video = null;
     this.raf = this.vfc = this.timer = null;
     this.onReveal = this.onClipEnd = null;
@@ -376,8 +379,8 @@ export class Overlay {
     this.namePts = null;
     if (!groupDraw) {
       // the card is drawn twice: with only the department, and complete; the name is revealed on it later
-      // a LIVE_REVEALS card plays its reveal on the card itself (the tiger's head, the water's name layer), so it is built for that
-      const card = { name: (plan.winner.englishName || '—'), vietnameseName: plan.winner.name, info: plan.winner.department, description: plan.description, tier: plan.cardColor, title, live: Boolean(LIVE_REVEALS[plan.cardColor]) };
+      // a LIVE_REVEALS card plays its reveal on the card itself (the tiger's fire, the water's name layer), so it is built for that
+      const card = { name: (plan.winner.englishName || '—'), vietnameseName: plan.winner.name, info: plan.winner.department, tier: plan.cardColor, title, live: Boolean(LIVE_REVEALS[plan.cardColor]) };
       const ks = Math.min(2, Math.max(1, this.scale * this.dpr));
       const full = winnerCard(card, ks);
       const layers = { blank: winnerCard({ ...card, name: '', vietnameseName: '' }, ks), full };
@@ -853,9 +856,19 @@ export class Overlay {
   }
 
   // Size and place of the final card at time t: it zooms in, floats, and beats while the name is awaited
+  replayWaterAt(clientX, clientY) {
+    if (!this.final || this.plan?.cardColor !== 'water' || !this.winLayers ||
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const t = this.time(), g = this.finalGeom(t), bounds = this.canvas.getBoundingClientRect();
+    const x = (clientX - bounds.left) * L.view.W / bounds.width;
+    const y = (clientY - bounds.top) * L.view.H / bounds.height;
+    if (Math.abs(x - g.cx) <= g.w * g.sc / 2 && Math.abs(y - g.cy) <= g.h * g.sc / 2) {
+      this.final.replayAt = t;
+    }
+  }
   finalGeom(t) {
-    const age = t - this.final.t0;
-    const e = Math.min(1, age / 1.25);
+    const age = t - (this.final.replayAt ?? this.final.t0);
+    const e = Math.min(1, (t - this.final.t0) / 1.25);
     const W = this.winTex, cp = this.cardPos();
     const fit = Math.min(0.86, 650 / W.h);
     const w = W.w * fit * cp.s, h = W.h * fit * cp.s;
@@ -867,7 +880,8 @@ export class Overlay {
     // (a live reveal has its own camera instead: in on the action, with its own shake)
     const cam = r?.live ? r.live.camera(age) : null;
     const tremble = cam ? 1.6 * cam.shake : r && age < r.name ? L.clamp((age - (r.name - 0.9)) / 0.9, 0, 1) : 0;
-    let sc = (0.06 + 0.94 * L.ease.outBack(e)) * (1 + 0.022 * Math.min(1.5, pulse));
+    const entrance = this.plan.cardColor === 'tiger' ? 0.9 + 0.1 * L.ease.outCubic(e) : 0.06 + 0.94 * L.ease.outBack(e);
+    let sc = entrance * (1 + 0.022 * Math.min(1.5, pulse));
     let cx = cp.x + (tremble ? rand(-1, 1) * 3.5 * tremble : 0);
     let cy = cp.y + Math.sin(t * 1.4) * 6 * e + (tremble ? rand(-1, 1) * 2.5 * tremble : 0);
     if (cam) {
@@ -904,9 +918,9 @@ export class Overlay {
     const tier = TIER[this.plan.cardColor] || TIER.tiger;
     const np = this.namePts;
     const nameAt = np ? this.cardPoint(g, np.cx, np.cy) : { x: g.cx, y: g.cy - g.h * 0.08 };
+    if (r.live) this.revealSound?.sync(age, this.video?.muted ? 0 : (this.video?.volume ?? 1));
     if (r.tiger) return this.tigerSteps(t, dt, g, nameAt);
-    if (r.tier === 'water') return this.waterSteps(t, dt, g, nameAt);
-    if (r.tier === 'rooster') return this.roosterSteps(t, dt, g, nameAt);
+    if (r.tier === 'water' || r.tier === 'rooster') return; // these animate in card coordinates
     // while the name is still blank, gold dust spirals into its place, faster and faster
     const from = 1.1;
     if (age > from && age < r.name - 0.35) {
@@ -962,7 +976,7 @@ export class Overlay {
     // the first roar only coughs: a few embers and a wisp of smoke
     if (!d.cough && age >= TIGER_REVEAL.cough) {
       d.cough = true;
-      const m = tigerMouth(age, t), mp = this.cardPoint(g, m.x, m.y);
+      const m = tigerMouth(), mp = this.cardPoint(g, m.x, m.y);
       for (let k = 0; k < 26; k++) {
         const a = m.ang - 0.4 + rand(-0.5, 0.5), v = rand(80, 260) * u;
         this.fx2.add({ x: mp.x, y: mp.y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, drag: 2, g: -40 * u, turb: 60, life: rand(0.5, 1.1), s: rand(0.8, 1.6) * u, c: Math.random() < 0.5 ? 'amber' : 'red', tw: 6 });
@@ -970,7 +984,7 @@ export class Overlay {
     }
     if (!d.roar && age >= TIGER_REVEAL.roar) {
       d.roar = true;
-      const m = tigerMouth(age, t), mp = this.cardPoint(g, m.x, m.y);
+      const m = tigerMouth(), mp = this.cardPoint(g, m.x, m.y);
       // the roar hits the whole room: an orange flash, a shockwave, sparks thrown far past the card
       this.fx.flash = 0.6;
       this.fx.flashRGB = '255,130,50';
@@ -982,7 +996,7 @@ export class Overlay {
       }
     }
     if (st > 0.02) {
-      const m = tigerMouth(age, t), mp = this.cardPoint(g, m.x, m.y), front = this.cardPoint(g, tigerFront(age), 0.42);
+      const m = tigerMouth(), mp = this.cardPoint(g, m.x, m.y), front = this.cardPoint(g, tigerFlame(age), 0.42);
       let n = 260 * st * dt;
       while (n > 0 && (n >= 1 || Math.random() < n)) {
         n -= 1;
@@ -1000,102 +1014,6 @@ export class Overlay {
       this.fx.ring(nameAt.x, nameAt.y, tier.fx, 760 * u, 1.2, 6);
       this.fx.ring(nameAt.x, nameAt.y, 'white', 480 * u, 0.9, 4);
       this.fx.burst(nameAt.x, nameAt.y, { c: 'amber', c2: 'gold', n: 420, spd: 900 * u, tw: 1, g: 60, life: [1.4, 2.6], s: [1.6, 3.2] });
-      this.fx.willow(nameAt.x, nameAt.y, 'gold', 220);
-    }
-  }
-
-  // The water card: the pond freezes (frost glitters over it); the department slams down on it again and again,
-  // each blow throwing up ice, then rises for the last blow that breaks the ice; the name rises out of the water,
-  // with the burst as it reaches the surface.
-  waterSteps(t, dt, g, nameAt) {
-    const r = this.final.r, d = r.done, age = g.age, u = L.view.u, W = WATER_REVEAL;
-    const centre = this.cardPoint(g, 0.5, 541 / 720);
-    if (age > W.freeze && age < W.frozen + 0.4) {
-      let n = 40 * dt;
-      while (n > 0 && (n >= 1 || Math.random() < n)) {
-        n -= 1;
-        const p = this.cardPoint(g, rand(0.15, 0.85), rand(0.2, 0.8));
-        this.fx2.add({ x: p.x, y: p.y, vx: 0, vy: rand(-10, 0) * u, life: rand(0.4, 0.9), s: rand(0.8, 1.8) * u, c: 'white', tw: 10, fi: 0.1 });
-      }
-    }
-    W.hits.forEach((ct, i) => {
-      if (d['c' + i] || age < ct) return;
-      d['c' + i] = true;
-      this.fx.flash = 0.1 + 0.06 * i;
-      this.fx.flashRGB = '210,240,255';
-      this.fx.ring(centre.x, centre.y, 'white', (140 + 120 * i) * u, 0.45, 2 + i, 0.5);
-      this.fx2.burst(centre.x, centre.y, { c: 'white', c2: 'cyan', n: 24 + 24 * i, spd: (200 + 100 * i) * u, g: 300, life: [0.4, 0.9], s: [0.8, 1.8] });
-    });
-    // the groan: ice dust shaken off the spreading cracks, more and more until the held moment
-    if (age > W.hits[1] && age < W.hold) {
-      let n = 70 * ((age - W.hits[1]) / (W.hold - W.hits[1])) * dt;
-      while (n > 0 && (n >= 1 || Math.random() < n)) {
-        n -= 1;
-        const p = this.cardPoint(g, 0.5 + rand(-0.3, 0.3), 0.53 + rand(-0.22, 0.22));
-        this.fx2.add({ x: p.x, y: p.y, vx: rand(-30, 30) * u, vy: rand(-60, 10) * u, g: 260 * u, drag: 0.6, life: rand(0.5, 1), s: rand(0.7, 1.5) * u, c: Math.random() < 0.6 ? 'white' : 'cyan', tw: 6 });
-      }
-    }
-    if (!d.shatter && age >= W.shatter) {
-      d.shatter = true;
-      this.fx.flash = 0.55;
-      this.fx.flashRGB = '200,235,255';
-      this.fx.ring(centre.x, centre.y, 'white', 420 * u, 0.6, 5, 0.5);
-      this.fx.ring(centre.x, centre.y, 'cyan', 900 * u, 1.1, 4, 0.45);
-      this.fx2.burst(centre.x, centre.y, { c: 'white', c2: 'cyan', n: 280, spd: 800 * u, g: 500, life: [1, 2], s: [1, 2.6] });
-    }
-    if (!d.name && age >= r.name) {
-      d.name = true;
-      this.fx.flash = 0.5;
-      this.fx.flashRGB = '210,245,255';
-      this.fx.ring(nameAt.x, nameAt.y, 'cyan', 760 * u, 1.2, 6);
-      this.fx.ring(nameAt.x, nameAt.y, 'white', 480 * u, 0.9, 4);
-      this.fx.burst(nameAt.x, nameAt.y, { c: 'blue', c2: 'white', n: 420, spd: 900 * u, tw: 1, g: 60, life: [1.4, 2.6], s: [1.6, 3.2] });
-      this.fx.willow(nameAt.x, nameAt.y, 'white', 200);
-    }
-  }
-
-  // The rooster card: grain flicks up at each peck; the first crow only puffs a little light; the second flashes the
-  // room; the sun is blasted off in a spray of embers and sinks behind the card with a glow; the burst comes once
-  // the sun is clear of the name.
-  roosterSteps(t, dt, g, nameAt) {
-    const r = this.final.r, d = r.done, age = g.age, u = L.view.u, R = ROOSTER_REVEAL, pts = roosterPoints(age, t);
-    const beak = this.cardPoint(g, pts.beak.x, pts.beak.y), sun = this.cardPoint(g, pts.sun.x, pts.sun.y);
-    R.pecks.forEach((pt, i) => {
-      if (d['p' + i] || age < pt) return;
-      d['p' + i] = true;
-      this.fx2.burst(beak.x, beak.y, { c: 'gold', c2: 'amber', n: 10, spd: 140 * u, g: 400, life: [0.3, 0.6], s: [0.7, 1.4] });
-    });
-    if (!d.crow1 && age >= R.crow1) {
-      d.crow1 = true;
-      this.fx.ring(beak.x, beak.y, 'white', 160 * u, 0.45, 2, 0.6);
-      this.fx2.burst(sun.x, sun.y - 60 * u, { c: 'white', c2: 'gold', n: 20, spd: 120 * u, g: -20, life: [0.5, 1], s: [0.8, 1.6] });
-    }
-    if (!d.crow2 && age >= R.crow2) {
-      d.crow2 = true;
-      this.fx.flash = 0.3;
-      this.fx.flashRGB = '255,230,180';
-      this.fx.ring(beak.x, beak.y, 'white', 420 * u, 0.6, 4, 0.6);
-    }
-    if (!d.blast && age >= R.blast) {
-      d.blast = true;
-      this.fx.flash = 0.5;
-      this.fx.flashRGB = '255,120,70';
-      this.fx.ring(sun.x, sun.y, 'red', 520 * u, 0.7, 6, 0.6);
-      this.fx2.burst(sun.x, sun.y, { c: 'red', c2: 'amber', n: 260, spd: 900 * u, g: 200, life: [0.8, 1.6], s: [1.2, 2.8] });
-    }
-    // embers streaming off the sun while it flies
-    if (age > R.blast && age < R.out) {
-      for (let k = 0; k < 3; k++) this.fx2.add({ x: sun.x + rand(-40, 40) * u, y: sun.y + rand(-40, 40) * u, vx: rand(-60, 60) * u, vy: rand(-20, 80) * u, drag: 1, g: 40 * u, life: rand(0.5, 1.1), s: rand(1, 2.4) * u, c: Math.random() < 0.5 ? 'red' : 'amber', tw: 6 });
-    }
-    if (!d.land && age >= R.land) {
-      d.land = true;
-      this.fx.ring(sun.x, sun.y - 40 * u, 'amber', 260 * u, 0.9, 3, 0.6);
-    }
-    if (!d.name && age >= r.name) {
-      d.name = true;
-      this.fx.ring(nameAt.x, nameAt.y, 'gold', 760 * u, 1.2, 6);
-      this.fx.ring(nameAt.x, nameAt.y, 'white', 480 * u, 0.9, 4);
-      this.fx.burst(nameAt.x, nameAt.y, { c: 'gold', c2: 'red', n: 420, spd: 900 * u, tw: 1, g: 60, life: [1.4, 2.6], s: [1.6, 3.2] });
       this.fx.willow(nameAt.x, nameAt.y, 'gold', 220);
     }
   }
@@ -1119,14 +1037,14 @@ export class Overlay {
       }
     }
     // a live reveal uncovers the name itself (the tiger's fire burns it on from left to right)
-    const front = r?.live ? r.live.front(age) : null;
+    const front = reduce && r?.tier === 'rooster' ? Number(age >= r.name) : r?.live ? r.live.front(age) : null;
     const nameA = !r ? 1 : front !== null ? (front >= 1 ? 1 : 0) : L.clamp((age - r.name) / 0.18, 0, 1);
     ctx.save();
     ctx.translate(cx, cy);
-    ctx.rotate((1 - e) * -0.25);
+    if (this.plan.cardColor !== 'tiger') ctx.rotate((1 - e) * -0.25);
     ctx.scale(sc, sc);
     const liveAge = r?.live && !reduce ? age : undefined;
-    // a live reveal may pass behind the card (the rooster's sun sets behind it)
+    // The rooster's sun rises behind the upper cloud border.
     if (liveAge !== undefined) {
       ctx.save(); ctx.translate(-w / 2, -h / 2);
       drawWinnerCardBackground(ctx, this.plan.cardColor, t, w, h, liveAge);
@@ -1144,15 +1062,14 @@ export class Overlay {
       ctx.globalAlpha = nameA;
       ctx.drawImage(Ls.full.canvas, -w / 2, -h / 2, w, h);
     }
-    ctx.globalAlpha = 1;
+    ctx.globalAlpha = this.plan.cardColor === 'tiger' ? Math.min(1, e * 2.5) : 1;
     ctx.save();
     ctx.translate(-w / 2, -h / 2);
     if (!reduce) drawWinnerCardEffect(ctx, this.plan.cardColor, t, w, h, liveAge, Ls.full);
-    else if (r?.tiger) drawWinnerCardStill(ctx, this.plan.cardColor, w, h);
-    drawWinnerCardForeground(ctx, this.plan.cardColor, reduce ? 0 : t, w, h, liveAge, Ls.full);
+    drawWinnerCardForeground(ctx, this.plan.cardColor, reduce ? 0 : t, w, h, liveAge, reduce && nameA < 1 ? Ls.blank : Ls.full);
     ctx.restore();
     // the instant the name lands the card flares, then cools back
-    if (r && nameA > 0 && age < r.name + 0.9) {
+    if (r && r.tier !== 'water' && r.tier !== 'rooster' && nameA > 0 && age < r.name + 0.9) {
       ctx.globalCompositeOperation = 'lighter';
       ctx.globalAlpha = Math.max(0, 1 - (age - r.name) / 0.9) * 0.6;
       ctx.drawImage(Ls.full.canvas, -w / 2, -h / 2, w, h);

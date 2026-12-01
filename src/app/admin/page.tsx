@@ -1,16 +1,17 @@
 'use client';
 
 import CardPreview from './card-preview';
+import FolkPreview from './folk-preview';
 import { departmentChances, rebalanceDepartment } from '@/lib/eligibility';
 import { DesktopIcon, ExitIcon, EyeClosedIcon, EyeOpenIcon, PlusIcon, ResetIcon, TrashIcon } from '@radix-ui/react-icons';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import type { CardPlanEntry, EffectId, EffectMode, EffectPlanEntry, ListMode, Settings, Person, State, VideoQuality } from '@/lib/types';
-import { LIST_LABEL, LIST_MODES, EFFECT_LABEL, SINGLE_DRAW_CHOICES, TIERS, TIER_LABEL, VIDEO_QUALITIES, isWinnerCount, plannedCard, plannedEffect, plannedWinnerCount } from '@/lib/types';
+import type { CardPlanEntry, EffectPlanEntry, ListMode, Settings, Person, State, VideoQuality } from '@/lib/types';
+import { LIST_LABEL, LIST_MODES, EFFECT_LABEL, GROUP_DRAW_CHOICES, SINGLE_DRAW_CHOICES, TIERS, TIER_LABEL, VIDEO_QUALITIES, groupDrawChoice, isSingleDrawChoice, isTier, isWinnerCount, usesFolkPrint } from '@/lib/types';
 import { clearPackage, clipFiles, downloadPackage, packageStatus, type PackageStatus } from '@/lib/clips';
 import { machineQuality, setMachineQuality } from '@/lib/quality';
 import { guessNameColumn, guessEnglishNameColumn, guessDepartmentColumn, parseFile, type Table } from '@/lib/parse';
 
-type Tab = 'people' | 'prizes' | 'results' | 'show';
+type Tab = 'people' | 'prizes' | 'results' | 'odds' | 'show';
 
 async function api<T>(url: string, method = 'GET', body?: unknown): Promise<T> {
   // GETs revalidate via ETag (304 when unchanged); writes always go to the server.
@@ -122,13 +123,14 @@ export default function AdminPage() {
         </div>
       </header>
       <nav className="admin-tabs">
-        {([['people', 'Danh sách người chơi'], ['prizes', 'Nội dung thẻ'], ['results', 'Kết quả'], ['show', 'Màn chiếu & cài đặt']] as [Tab, string][]).map(([k, l]) => (
+        {([['people', 'Danh sách người chơi'], ['prizes', 'Nội dung thẻ'], ['results', 'Kết quả'], ['odds', 'Tỷ lệ'], ['show', 'Màn chiếu & cài đặt']] as [Tab, string][]).map(([k, l]) => (
           <button key={k} className={tab === k ? 'active' : ''} onClick={() => setTab(k)}>{l}</button>
         ))}
       </nav>
       {tab === 'people' && <PeopleTab state={state} onSaved={(s) => { setState(s); say('Đã lưu danh sách.'); }} say={say} />}
-      {tab === 'prizes' && <PrizesTab state={state} onSaved={(s) => { setState(s); say('Đã lưu nội dung thẻ.'); }} />}
+      {tab === 'prizes' && <PrizesTab />}
       {tab === 'results' && <ResultsTab state={state} onChange={setState} />}
+      {tab === 'odds' && <OddsTab state={state} onChange={setState} say={say} />}
       {tab === 'show' && <ShowTab state={state} onChange={setState} say={say} />}
       {msg && <div className="toast">{msg}</div>}
     </main>
@@ -256,16 +258,11 @@ function PeopleTab({ state, onSaved, say }: { state: State; onSaved: (s: State) 
 }
 
 /* ---------------- Prizes ---------------- */
-function PrizesTab({ state, onSaved }: { state: State; onSaved: (s: State) => void }) {
-  const [description, setDescription] = useState(state.settings.rewardDescription || '');
+function PrizesTab() {
   return <section className="panel">
-    <label className="field prize-details"><span>Mô tả phần thưởng (không bắt buộc)</span>
-      <textarea aria-label="Mô tả phần thưởng" rows={2} maxLength={240} value={description} onChange={(e) => setDescription(e.target.value)} />
-      <small className="muted">Chỉ áp dụng cho lượt có đúng 1 người trúng.</small>
-    </label>
-    <button className="btn gold" onClick={async () => onSaved(await api<State>('/api/state', 'PUT', { settings: { rewardDescription: description } }))}>Lưu nội dung thẻ</button>
     <div className="prize-card-previews">
-      {TIERS.map((tier) => <CardPreview key={tier} name="Thẻ người trúng" tier={tier} description={description} />)}
+      {TIERS.map((tier) => <CardPreview key={tier} name="Thẻ người trúng" tier={tier} />)}
+      <FolkPreview />
     </div>
   </section>;
 }
@@ -323,42 +320,57 @@ function ResultsTab({ state, onChange }: { state: State; onChange: (s: State) =>
   </section>;
 }
 
+/* ---------------- Department odds ---------------- */
+function OddsTab({ state, onChange, say }: { state: State; onChange: (s: State) => void; say: (m: string) => void }) {
+  const [settings, setSettings] = useState(state.settings);
+  const chances = departmentChances({ ...state, settings });
+  const save = async (departmentWeights: State['settings']['departmentWeights']) => {
+    try {
+      const next = await api<State>('/api/state', 'PUT', { settings: { departmentWeights } });
+      setSettings(next.settings);
+      onChange(next);
+      say('Đã lưu tỷ lệ.');
+    } catch (e) { say((e as Error).message); }
+  };
+  return (
+    <section className="panel">
+      <div>
+        <h2>Tỷ lệ trúng theo đội/phòng ban</h2>
+        <p className="muted small">Bảng hiển thị tỷ lệ cho lần chọn kế tiếp. Nếu một lượt có nhiều người trúng, hệ thống tính lại tỷ lệ sau mỗi người được chọn.</p>
+        <table className="grid"><thead><tr><th>Đội/phòng ban</th><th>Đã trúng</th><th>Còn hợp lệ</th><th>Tỷ lệ trúng</th><th>Trạng thái</th></tr></thead>
+          <tbody>{chances.map((g) => <tr key={g.name}><td>{g.name}</td>
+            <td>{g.wonCount}</td><td>{g.eligible}</td>
+            <td><div className="department-percent"><input type="text" inputMode="decimal" aria-label={g.name + ' (%)'} key={`${g.key}:${g.percent}`} defaultValue={g.percent.toFixed(2).replace('.', ',')} disabled={!g.eligible || chances.filter((x) => x.eligible > 0).length === 1} onBlur={(e) => {
+              const displayed = g.percent.toFixed(2).replace('.', ',');
+              const text = e.target.value.trim().replace('.', ',');
+              if (text === displayed) { e.target.value = displayed; return; }
+              const value = Number(text.replace(',', '.'));
+              if (/^\d{1,3}(,\d{1,2})?$/.test(text) && value >= 0 && value <= 100) {
+                e.target.value = value.toFixed(2).replace('.', ',');
+                setSettings({ ...settings, departmentWeights: rebalanceDepartment(chances, g.key, value) });
+              } else e.target.value = displayed;
+            }} onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }} /><span>%</span></div></td>
+            <td className={!g.eligible ? 'warn' : 'muted'}>{g.eligible ? (g.wonCount > 0 ? `Đang tham gia · đã trúng ${g.wonCount} người` : 'Đang tham gia') : 'Không còn người hợp lệ'}</td></tr>)}</tbody>
+        </table>
+        <div className="row">
+          <button className="btn gold" onClick={() => save(settings.departmentWeights || {})}>Lưu tỷ lệ</button>
+          <button className="btn ghost" onClick={() => setSettings({ ...settings, departmentWeights: {} })}>Cân bằng giữa các đội</button>
+        </div>
+      </div>
+    </section>
+  );
+}
+
 /* ---------------- Show control & settings ---------------- */
 function ShowTab({ state, onChange, say }: { state: State; onChange: (s: State) => void; say: (m: string) => void }) {
   const [settings, setSettings] = useState(state.settings);
-  const chances = departmentChances({ ...state, settings });
   return (
     <section className="panel">
       <div>
         <h2>Cài đặt</h2>
-        <fieldset className="department-settings">
-          <legend>Tỷ lệ trúng theo đội/phòng ban</legend>
-          <p className="muted small">Bảng hiển thị tỷ lệ cho lần chọn kế tiếp. Nếu một lượt có nhiều người trúng, hệ thống tính lại tỷ lệ sau mỗi người được chọn.</p>
-          <table className="grid"><thead><tr><th>Đội/phòng ban</th><th>Đã trúng</th><th>Còn hợp lệ</th><th>Tỷ lệ trúng</th><th>Trạng thái</th></tr></thead>
-            <tbody>{chances.map((g) => <tr key={g.name}><td>{g.name}</td>
-              <td>{g.wonCount}</td><td>{g.eligible}</td>
-              <td><div className="department-percent"><input type="text" inputMode="decimal" aria-label={g.name + ' (%)'} key={`${g.key}:${g.percent}`} defaultValue={g.percent.toFixed(2).replace('.', ',')} disabled={!g.eligible || chances.filter((x) => x.eligible > 0).length === 1} onBlur={(e) => {
-                const displayed = g.percent.toFixed(2).replace('.', ',');
-                const text = e.target.value.trim().replace('.', ',');
-                if (text === displayed) { e.target.value = displayed; return; }
-                const value = Number(text.replace(',', '.'));
-                if (/^\d{1,3}(,\d{1,2})?$/.test(text) && value >= 0 && value <= 100) {
-                  e.target.value = value.toFixed(2).replace('.', ',');
-                  setSettings({ ...settings, departmentWeights: rebalanceDepartment(chances, g.key, value) });
-                } else e.target.value = displayed;
-              }} onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }} /><span>%</span></div></td>
-              <td className={!g.eligible ? 'warn' : 'muted'}>{g.eligible ? (g.wonCount > 0 ? `Đang tham gia · đã trúng ${g.wonCount} người` : 'Đang tham gia') : 'Không còn người hợp lệ'}</td></tr>)}</tbody>
-          </table>
-          <button className="btn ghost small" onClick={() => setSettings({ ...settings, departmentWeights: {} })}>Cân bằng giữa các đội</button>
-        </fieldset>
         <EffectPackage fallback={settings.videoQuality || '2k'} />
         <label className="field"><span>Tiêu đề</span><input value={settings.title} onChange={(e) => setSettings({ ...settings, title: e.target.value })} /></label>
         <label className="field"><span>Dòng phụ</span><input value={settings.subtitle} onChange={(e) => setSettings({ ...settings, subtitle: e.target.value })} /></label>
-        <label className="field"><span>Hiệu ứng mặc định (dùng cho lượt không chọn riêng)</span>
-          <select value={settings.effect} onChange={(e) => setSettings({ ...settings, effect: e.target.value as EffectMode })}>
-            {(Object.keys(EFFECT_LABEL) as EffectMode[]).map((k) => <option key={k} value={k}>{EFFECT_LABEL[k]}</option>)}
-          </select>
-        </label>
         <DrawPlanEditor state={state} settings={settings} setSettings={setSettings} />
         <label className="check">
           <input type="checkbox" checked={Boolean(settings.hideWinnerName)} onChange={(e) => setSettings({ ...settings, hideWinnerName: e.target.checked })} />
@@ -367,8 +379,8 @@ function ShowTab({ state, onChange, say }: { state: State; onChange: (s: State) 
         <div className="row">
           <button className="btn gold" onClick={async () => {
             // nextEffect belongs to the projector/live picker; never overwrite it with this tab's stale copy.
-            const { nextEffect: _live, showModeBadge: _badge, ...rest } = settings;
-            void _live; void _badge;
+            const { nextEffect: _live, showModeBadge: _badge, departmentWeights: _weights, ...rest } = settings;
+            void _live; void _badge; void _weights;
             try {
               onChange(await api<State>('/api/state', 'PUT', { settings: rest }));
               say('Đã lưu cài đặt.');
@@ -397,75 +409,123 @@ const PACKAGE_SIZE: Record<VideoQuality, string> = { '2k': 'khoảng 300 MB', '1
 const QUALITY_NAME: Record<VideoQuality, string> = { '2k': '2K', '1080p': '1080p' };
 const QUALITY_DETAIL: Record<VideoQuality, string> = { '2k': '2560×1440 · nét nhất', '1080p': '1920×1080 · nhẹ hơn' };
 function EffectPackage({ fallback }: { fallback: VideoQuality }) {
-  const [quality, setQuality] = useState<VideoQuality>(fallback);
-  useEffect(() => { setQuality(machineQuality() || fallback); }, [fallback]);
-  const choose = (q: VideoQuality) => { setMachineQuality(q); setQuality(q); };
-  const [status, setStatus] = useState<PackageStatus | null>(null);
-  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
-  const [error, setError] = useState('');
-  const refresh = useCallback(() => { packageStatus(quality).then(setStatus).catch(() => setStatus(null)); }, [quality]);
-  useEffect(() => { refresh(); }, [refresh]);
-  const ready = status && status.stored === status.total;
-  const download = async () => {
-    setError('');
-    setProgress({ done: 0, total: 0 });
-    try {
-      await downloadPackage(quality, (done, total) => setProgress({ done, total }));
-    } catch (e) {
-      setError((e as Error).message || 'Tải không xong, thử lại.');
-    } finally {
-      setProgress(null);
-      refresh();
-    }
+  const [playbackQuality, setPlaybackQuality] = useState<VideoQuality>(fallback);
+  const [busy, setBusy] = useState<VideoQuality | null>(null);
+  useEffect(() => {
+    const sync = () => setPlaybackQuality(machineQuality() || fallback);
+    sync();
+    window.addEventListener('storage', sync);
+    return () => window.removeEventListener('storage', sync);
+  }, [fallback]);
+
+  const activate = (quality: VideoQuality) => {
+    setMachineQuality(quality);
+    setPlaybackQuality(quality);
   };
-  const name = QUALITY_NAME[quality];
-  const pkgState = progress ? 'busy' : !status ? 'checking' : ready ? 'ready' : status.stored ? 'partial' : 'empty';
-  const statusText = progress ? 'Đang tải...'
-    : !status ? 'Đang kiểm tra...'
-    : ready ? `Sẵn sàng · ${status.total}/${status.total} file (${MB(status.bytes)})`
-    : status.stored ? `Đã tải ${status.stored}/${status.total} file · còn thiếu ${status.total - status.stored}`
-    : `Chưa tải · 0/${status.total} file`;
-  const percent = progress ? (progress.total ? (progress.done / progress.total) * 100 : 0)
-    : status?.total ? (status.stored / status.total) * 100 : 0;
+
   return (
     <fieldset className="department-settings effect-package">
       <legend>Gói hiệu ứng trên máy này</legend>
-      <p className="muted small pkg-intro">Tải trước video hiệu ứng về trình duyệt để khi quay video chạy từ máy, không giật vì mạng. Mỗi máy chỉ cần tải một lần.</p>
-      <div className="pkg-options" role="radiogroup" aria-label="Chất lượng video trên máy này">
-        {VIDEO_QUALITIES.map((q) => (
-          <label key={q} className={`pkg-option${quality === q ? ' selected' : ''}${progress ? ' disabled' : ''}`}>
-            <input type="radio" name="video-quality" checked={quality === q} disabled={Boolean(progress)} onChange={() => choose(q)} />
-            <span className="pkg-option-head">
-              <strong>{QUALITY_NAME[q]}</strong>
-              {q === '1080p' && <em>Cho máy yếu</em>}
-            </span>
-            <span className="pkg-option-detail">{QUALITY_DETAIL[q]}</span>
-            <span className="pkg-option-meta">{clipFiles(q).length} file · {PACKAGE_SIZE[q]}</span>
-          </label>
+      <div className="pkg-options">
+        {VIDEO_QUALITIES.map((quality) => (
+          <EffectPackageCard key={quality} quality={quality} selected={quality === playbackQuality}
+            busy={busy !== null} setBusy={setBusy} activate={activate} />
         ))}
-      </div>
-      <div className={`pkg-status pkg-${pkgState}`}>
-        <div className="pkg-status-text">
-          <span className="pkg-dot" aria-hidden="true" />
-          <span aria-live="polite">{statusText}</span>
-        </div>
-        <div className="pkg-bar" role="progressbar" aria-label={`Gói ${name}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(percent)}>
-          <i style={{ width: `${percent}%` }} />
-          {progress && <span>{progress.total ? `${MB(progress.done)} / ${MB(progress.total)}` : 'Đang chuẩn bị...'}</span>}
-        </div>
-        {error && <p className="warn small">{error}</p>}
-        <div className="pkg-actions">
-          {Boolean(status?.stored) && !progress && <button type="button" className="btn ghost small" onClick={async () => { await clearPackage(); refresh(); }}>Xoá gói</button>}
-          <button type="button" className="btn gold small" disabled={Boolean(progress) || Boolean(ready)} onClick={download}>{ready ? `Đã tải đủ gói ${name}` : status?.stored ? 'Tải phần còn thiếu' : `Tải gói ${name}`}</button>
-        </div>
       </div>
     </fieldset>
   );
 }
 
-/* ---------------- Per-draw settings ---------------- */
-const effectName = (e: EffectId | 'random') => EFFECT_LABEL[e];
+type PackageCardProps = {
+  quality: VideoQuality;
+  selected: boolean;
+  busy: boolean;
+  setBusy: (quality: VideoQuality | null) => void;
+  activate: (quality: VideoQuality) => void;
+};
 
+function EffectPackageCard({ quality, selected, busy, setBusy, activate }: PackageCardProps) {
+  const [status, setStatus] = useState<PackageStatus | null>(null);
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+  const [error, setError] = useState('');
+  const [revision, setRevision] = useState(0);
+  useEffect(() => {
+    let current = true;
+    packageStatus(quality).then((result) => { if (current) setStatus(result); })
+      .catch(() => { if (current) setError('Không đọc được gói đã lưu. Hãy thử lại.'); });
+    return () => { current = false; };
+  }, [quality, revision]);
+  useEffect(() => {
+    const refresh = () => setRevision((n) => n + 1);
+    window.addEventListener('focus', refresh);
+    return () => window.removeEventListener('focus', refresh);
+  }, []);
+
+  const ready = status !== null && status.stored === status.total;
+  const active = ready && selected;
+  const name = QUALITY_NAME[quality];
+  const partial = !ready && Boolean(status?.stored);
+
+  async function usePackage() {
+    setBusy(quality);
+    setError('');
+    try {
+      if (!ready) {
+        setProgress({ done: 0, total: 0 });
+        await downloadPackage(quality, (done, total) => setProgress({ done, total }));
+      }
+      const latest = await packageStatus(quality);
+      setStatus(latest);
+      if (latest.stored !== latest.total) throw new Error('Gói chưa đủ video. Hãy tải phần còn thiếu.');
+      activate(quality);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Không dùng được gói. Hãy thử lại.');
+    } finally {
+      setProgress(null);
+      setBusy(null);
+      setRevision((n) => n + 1);
+    }
+  }
+
+  async function removePackage() {
+    setBusy(quality);
+    setError('');
+    try {
+      await clearPackage(quality);
+      setStatus(await packageStatus(quality));
+    } catch {
+      setError('Không xoá được gói. Hãy thử lại.');
+    } finally {
+      setBusy(null);
+      setRevision((n) => n + 1);
+    }
+  }
+
+  const badge = progress ? 'Đang tải' : active ? 'Đang dùng' : ready ? 'Đã tải'
+    : status ? 'Cần tải' : error ? 'Chưa xác định' : 'Đang kiểm tra';
+  const action = ready ? `Dùng ${name} khi quay` : partial ? 'Tải tiếp và dùng' : `Tải và dùng ${name}`;
+  return (
+    <section className={`pkg-option${active ? ' pkg-active' : ''}`} aria-label={`Gói ${name}`}>
+      <div className="pkg-option-head">
+        <strong>{name}</strong>
+        <span className={`pkg-badge ${active ? 'active' : status && !ready ? 'needs-download' : ''}`} role="status">{badge}</span>
+      </div>
+      <span className="pkg-option-detail">{QUALITY_DETAIL[quality]}</span>
+      <span className="pkg-option-meta">{partial ? `Đã tải ${status?.stored}/${status?.total} video` : `${clipFiles(quality).length} video`} · {ready ? MB(status.bytes) : PACKAGE_SIZE[quality]}</span>
+      {progress && <div className="pkg-progress">
+        <progress aria-label={`Đang tải ${name}`} value={progress.total ? progress.done : undefined} max={progress.total || 1} />
+        <small>{progress.total ? `${MB(progress.done)} / ${MB(progress.total)}` : 'Đang chuẩn bị…'}</small>
+      </div>}
+      {error && <span className="warn small" role="alert">{error}</span>}
+      <div className="pkg-actions">
+        {!active && !progress && <button type="button" className="btn gold small" disabled={busy || (!status && !error)} onClick={usePackage}>{action}</button>}
+        {Boolean(status?.stored) && !progress && <button type="button" className="btn ghost small" disabled={busy} aria-label={`Xoá gói ${name}`} onClick={removePackage}>Xoá gói</button>}
+      </div>
+    </section>
+  );
+}
+
+/* ---------------- Per-draw settings ---------------- */
 function DrawPlanEditor({ state, settings, setSettings }: {
   state: State; settings: Settings; setSettings: (s: Settings) => void;
 }) {
@@ -475,10 +535,6 @@ function DrawPlanEditor({ state, settings, setSettings }: {
   const cards = settings.cardPlan ?? [];
   const [visibleThrough, setVisibleThrough] = useState(0);
   const lastRound = Math.max(done + 1, plan.length, counts.length, cards.length, visibleThrough);
-  const live = state.settings.nextEffect ?? null;
-  // Preview with this tab's unsaved script/default, but the live one-off pick.
-  const preview = { ...settings, nextEffect: live };
-  const next = plannedEffect(preview, done);
 
   const setEntry = (index: number, value: EffectPlanEntry) => {
     const copy: EffectPlanEntry[] = plan.slice();
@@ -486,20 +542,29 @@ function DrawPlanEditor({ state, settings, setSettings }: {
     copy[index] = value;
     setSettings({ ...settings, effectPlan: copy });
   };
+  const withCard = (index: number, value: CardPlanEntry) => {
+    const copy: CardPlanEntry[] = cards.slice();
+    while (copy.length <= index) copy.push('');
+    copy[index] = value;
+    while (copy.length && !copy[copy.length - 1]) copy.pop();
+    return copy;
+  };
   const setCount = (index: number, count: number | null) => {
     const copy = counts.slice();
     while (copy.length <= index) copy.push(null);
     copy[index] = count;
     while (copy.length && copy[copy.length - 1] === null) copy.pop();
-    setSettings({ ...settings, winnerCountPlan: copy });
+    // A card choice means nothing to a print round and the other way round, so switching kinds starts fresh.
+    const toPrint = usesFolkPrint(count ?? 1);
+    const switched = usesFolkPrint(counts[index] ?? 1) !== toPrint;
+    // Only Pháo Hoa Đêm Xuân leads into the print: a group round keeps the chosen Nam/Nữ on that effect.
+    const effect = plan[index];
+    const effectPlan = toPrint && effect && isSingleDrawChoice(effect) && effect !== groupDrawChoice(effect)
+      ? (() => { const p: EffectPlanEntry[] = plan.slice(); p[index] = groupDrawChoice(effect); return p; })()
+      : plan;
+    setSettings({ ...settings, winnerCountPlan: copy, effectPlan, ...(switched ? { cardPlan: withCard(index, '') } : {}) });
   };
-  const setCard = (index: number, value: CardPlanEntry) => {
-    const copy: CardPlanEntry[] = cards.slice();
-    while (copy.length <= index) copy.push('');
-    copy[index] = value;
-    while (copy.length && !copy[copy.length - 1]) copy.pop();
-    setSettings({ ...settings, cardPlan: copy });
-  };
+  const setCard = (index: number, value: CardPlanEntry) => setSettings({ ...settings, cardPlan: withCard(index, value) });
   // Remove one upcoming round: later rounds shift up one place.
   const removeRound = (index: number) => {
     const p = plan.slice(); const c = counts.slice(); const t = cards.slice();
@@ -510,45 +575,44 @@ function DrawPlanEditor({ state, settings, setSettings }: {
     setVisibleThrough(Math.max(0, lastRound - 1));
     setSettings({ ...settings, effectPlan: p, winnerCountPlan: c, cardPlan: t });
   };
-  const nextCard = plannedCard(settings, done);
 
   return (
     <fieldset className="department-settings effect-plan">
       <legend>Nâng cấp lượt rút</legend>
-      <div className="effect-next">
-        <div>
-          <b>Lượt tiếp theo: {done + 1}</b>
-          <span className="muted"> · {plannedWinnerCount(settings, done)} người trúng · sẽ phát <b className="gold-text">{effectName(next.effect)}</b>
-            {next.source === 'next' ? ' (chọn nhanh)' : next.source === 'plan' ? ' (theo kịch bản)' : ' (mặc định)'}
-            {plannedWinnerCount(settings, done) === 1 && <> · thẻ <b className="gold-text">{nextCard ? TIER_LABEL[nextCard] : 'ngẫu nhiên'}</b></>}</span>
-        </div>
-      </div>
+      <p className="muted small effect-plan-hint">Lượt 1 người kết thúc bằng <b>thẻ</b>. Lượt từ 2 người trở lên chỉ chạy <b>Pháo Hoa Đêm Xuân</b> (Nam/Nữ) — hiệu ứng duy nhất khớp tranh — rồi nối thẳng sang <b>tranh Rước rồng</b>, danh sách hiện trên vải cờ.</p>
       <table className="grid">
-        <thead><tr><th>Lượt</th><th>Số người trúng</th><th>Hiệu ứng</th><th>Thẻ</th><th>Sẽ phát</th><th aria-label="Xoá lượt"></th></tr></thead>
+        <thead><tr><th>Lượt</th><th>Số người</th><th>Hiệu ứng</th><th>Thẻ / Tranh</th><th aria-label="Xoá lượt"></th></tr></thead>
         <tbody>
           {Array.from({ length: lastRound - done }, (_, k) => {
             const i = done + k;
-            const value = plan[i] ?? '';
-            const p = plannedEffect({ ...preview, nextEffect: k === 0 ? live : null }, i);
+            const usesPrint = usesFolkPrint(counts[i] ?? 1);
+            const scripted = plan[i] ?? '';
+            const value = usesPrint && isSingleDrawChoice(scripted) ? groupDrawChoice(scripted) : scripted;
             return <tr key={i} className={k === 0 ? 'effect-next-row' : undefined}>
-              <td>{i + 1}{k === 0 && <small className="muted"> · tiếp theo</small>}</td>
-              <td><input className="draw-winner-count" type="number" min="1" step="1" aria-label={'Số người trúng lượt ' + (i + 1)}
-                placeholder="1" value={counts[i] ?? ''} onChange={(e) => {
-                  const { value, valueAsNumber } = e.currentTarget;
-                  if (!value || isWinnerCount(valueAsNumber)) setCount(i, value ? valueAsNumber : null);
-                }} /></td>
+              <td><span className="round-no">{i + 1}</span>{k === 0 && <span className="round-next">Tiếp theo</span>}</td>
+              <td><label className="count-field">
+                <input type="number" min="1" step="1" aria-label={'Số người trúng lượt ' + (i + 1)}
+                  placeholder="1" value={counts[i] ?? ''} onChange={(e) => {
+                    const { value, valueAsNumber } = e.currentTarget;
+                    if (!value || isWinnerCount(valueAsNumber)) setCount(i, value ? valueAsNumber : null);
+                  }} />
+                <span aria-hidden="true">người</span>
+              </label></td>
               <td><select aria-label={'Hiệu ứng lượt ' + (i + 1)} value={value} onChange={(e) => setEntry(i, e.target.value as EffectPlanEntry)}>
-                <option value="">Theo mặc định</option>
-                {SINGLE_DRAW_CHOICES.map((c) => <option key={c} value={c}>{EFFECT_LABEL[c]}</option>)}
+                <option value="">{usesPrint ? 'Mặc định · Pháo Hoa Đêm Xuân' : 'Theo mặc định'}</option>
+                {usesPrint
+                  ? GROUP_DRAW_CHOICES.map((c) => <option key={c} value={c}>{c === 'random' ? 'Pháo Hoa Đêm Xuân · Nam/Nữ ngẫu nhiên' : EFFECT_LABEL[c]}</option>)
+                  : SINGLE_DRAW_CHOICES.map((c) => <option key={c} value={c}>{EFFECT_LABEL[c]}</option>)}
               </select></td>
-              {/* the card can be chosen for a round with one winner (a round with several winners shows their table, not a card) */}
-              <td>{(counts[i] ?? 1) === 1
-                ? <select className="draw-card" aria-label={'Thẻ lượt ' + (i + 1)} value={cards[i] ?? ''} onChange={(e) => setCard(i, e.target.value as CardPlanEntry)}>
-                    <option value="">Ngẫu nhiên</option>
-                    {TIERS.map((t) => <option key={t} value={t}>{TIER_LABEL[t]}</option>)}
-                  </select>
-                : <span className="muted small" title="Chọn thẻ chỉ áp dụng cho lượt 1 người trúng">—</span>}</td>
-              <td className={p.source === 'default' ? 'muted' : undefined}>{effectName(p.effect)}{p.source === 'next' && <small className="warn"> · chọn nhanh</small>}</td>
+              <td><div className="art-pick">
+                <span className={`art-kind ${usesPrint ? 'print' : 'card'}`} aria-hidden="true">{usesPrint ? 'Tranh' : 'Thẻ'}</span>
+                {usesPrint
+                  ? <span className="art-fixed">Rước rồng</span>
+                  : <select aria-label={'Thẻ lượt ' + (i + 1)} value={isTier(cards[i]) ? cards[i] : ''} onChange={(e) => setCard(i, e.target.value as CardPlanEntry)}>
+                      <option value="">Ngẫu nhiên</option>
+                      {TIERS.map((t) => <option key={t} value={t}>{TIER_LABEL[t]}</option>)}
+                    </select>}
+              </div></td>
               <td className="effect-plan-delete">
                 <button className="btn ghost small icon-only" onClick={() => removeRound(i)} disabled={lastRound - done <= 1}
                   aria-label={'Xoá lượt ' + (i + 1)} title={'Xoá lượt ' + (i + 1)}>
@@ -559,9 +623,9 @@ function DrawPlanEditor({ state, settings, setSettings }: {
           })}
         </tbody>
       </table>
-      <div className="row wrap">
-        <button className="btn ghost small icon-only" onClick={() => setVisibleThrough(lastRound + 1)} aria-label="Thêm 1 lượt" title="Thêm 1 lượt">
-          <PlusIcon width={16} height={16} aria-hidden="true" />
+      <div className="row wrap effect-plan-foot">
+        <button className="btn ghost small" onClick={() => setVisibleThrough(lastRound + 1)}>
+          <PlusIcon width={14} height={14} aria-hidden="true" />Thêm lượt
         </button>
         <span className="muted small">{done > 0 ? `Đã quay ${done} lượt. ` : ''}Nhấn “Lưu cài đặt” để áp dụng kịch bản.</span>
         <button className="btn ghost small icon-only push-end" onClick={() => {

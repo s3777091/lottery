@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import type { Command, Dataset, DrawPlan, EffectId, ListMode, Person, Settings, ShowState, State, Winner } from './types';
-import { EFFECT_IDS, LIST_MODES, TIERS, isVideoQuality, plannedCard, plannedEffect, plannedWinnerCount } from './types';
+import { EFFECT_IDS, GROUP_DRAW_EFFECTS, LIST_MODES, TIERS, isVideoQuality, plannedCard, plannedEffect, plannedWinnerCount, usesFolkPrint } from './types';
 import { eligiblePeople, selectWinner } from './eligibility';
 import { query, transaction, dbEnabled } from './db';
 
@@ -304,8 +304,10 @@ export function draw(): Promise<DrawPlan | { error: string }> {
     if (!first) return { error: 'Không còn người nào đủ điều kiện để quay.' };
     // Priority: one-off pick for this draw > per-draw script > default mode.
     const planned = plannedEffect(s.settings, s.drawCount).effect;
-    const effect: EffectId = planned === 'random' ? EFFECT_IDS[secureInt(EFFECT_IDS.length)] : planned;
-    // a one-winner round may have its card chosen in the admin; otherwise it is random
+    // A group round rolls only between the Pháo Hoa Đêm Xuân clips, the ones that lead into the print.
+    const rollFrom = usesFolkPrint(plannedWinnerCount(s.settings, s.drawCount)) ? GROUP_DRAW_EFFECTS : EFFECT_IDS;
+    const effect: EffectId = planned === 'random' ? rollFrom[secureInt(rollFrom.length)] : planned;
+    // A one-person reveal uses the card selected for the round.
     const cardColor = plannedCard(s.settings, s.drawCount) ?? TIERS[secureInt(TIERS.length)];
     const { winner, pool } = first;
     const time = Date.now();
@@ -326,13 +328,12 @@ export function draw(): Promise<DrawPlan | { error: string }> {
       if (!selection) break;
       recordWinner(selection.winner);
     }
-    const description = winners.length === 1 ? s.settings.rewardDescription || '' : '';
-    if (description) winners[0].prizeDescription = description;
     const winningIds = new Set(winners.map((w) => w.personId));
     const remaining = pool.filter((p) => !winningIds.has(p.id));
     const candidates = shuffle(remaining.length || winners.length === 1 ? remaining : pool).slice(0, 80);
     if (s.settings.nextEffect) next.settings = { ...s.settings, nextEffect: null };
     await save(next);
-    return { drawId: winners[0].drawId, cardColor, description, winner, winners, candidates, effect, poolSize: pool.length };
+    const folkPrint = usesFolkPrint(winners.length) ? 'ruoc-rong' : undefined;
+    return { drawId: winners[0].drawId, cardColor, folkPrint, winner, winners, candidates, effect, poolSize: pool.length };
   });
 }

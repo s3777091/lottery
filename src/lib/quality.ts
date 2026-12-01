@@ -17,5 +17,7 @@ export function machineQuality(): VideoQuality | null {
 export function setMachineQuality(q: VideoQuality) {
   try {
     window.localStorage.setItem(QUALITY_KEY, q);
-  } catch { /* storage refused: the show keeps its default */ }
+  } catch {
+    throw new Error('Trình duyệt chưa cho phép lưu lựa chọn gói hiệu ứng.');
+  }
 }

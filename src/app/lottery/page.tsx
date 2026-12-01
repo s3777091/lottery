@@ -5,21 +5,25 @@ import { flushSync } from 'react-dom';
 import Link from 'next/link';
 import { ArrowRightIcon, GearIcon, SpeakerLoudIcon, SpeakerOffIcon, EnterFullScreenIcon, ExitFullScreenIcon } from '@radix-ui/react-icons';
 import type { DrawPlan, EffectId, ShowState, VideoQuality, Winner } from '@/lib/types';
-import { EFFECT_IDS, SINGLE_DRAW_CHOICES, plannedEffect, plannedWinnerCount } from '@/lib/types';
+import { EFFECT_IDS, SINGLE_DRAW_CHOICES, plannedEffect, plannedWinnerCount, usesFolkPrint } from '@/lib/types';
 import { loadWinnerCardAssets } from '@/engine/winner-card';
 import { loadCanvasFonts } from '@/engine/fonts';
 import { ASSET_V, clipUrl, downloadClip, storedClip } from '@/lib/clips';
+import { preloadBrand } from '@/lib/brand';
 import { QUALITY_KEY, machineQuality } from '@/lib/quality';
+import { printUrl } from './folk-scene';
+import { GroupResults } from './group-results';
 
-type Phase = 'idle' | 'loading' | 'playing' | 'result';
+type Phase = 'idle' | 'loading' | 'playing' | 'print' | 'result';
 type Pick = EffectId | 'random' | null;
 type EffectData = { id: EffectId; video: string; vortex: number; moon: number; duration: number; fps: number; columns: unknown[] };
-type Playback = { clipAbort: AbortController; video?: HTMLVideoElement; finishClip?: () => void };
+type Playback = { clipAbort: AbortController; video?: HTMLVideoElement; finishClip?: () => void; hasPrint?: boolean };
 type OverlayApi = {
   resize(w: number, h: number, renderWidth?: number): void;
   setup(d: EffectData, p: DrawPlan, title: string, hideWinnerName?: boolean): void;
   start(video: HTMLVideoElement, onReveal: (needsWinnerList: boolean) => void, onClipEnd: () => void): void;
   skipTo(time: number): void;
+  replayWaterAt(clientX: number, clientY: number): void;
   clear(): void;
   destroy(): void;
   perfStart(meta: Record<string, unknown>): void;
@@ -154,12 +158,18 @@ export default function LotteryPage() {
   const setPhase = (p: Phase) => { phaseRef.current = p; setPhaseState(p); };
   const flash = (m: string) => { setToast(m); window.setTimeout(() => setToast(''), 3200); };
   const reveal = useCallback(() => { setRevealed(true); setPhase('result'); }, []);
+  const finishPrint = useCallback(() => {
+    if (phaseRef.current !== 'print') return;
+    reveal();
+  }, [reveal]);
   const revealWithoutEffect = useCallback(() => {
+    const hasPrint = playback.current?.hasPrint;
     playback.current?.video?.pause();
     playback.current = null;
     sendPerf(overlay.current);
     overlay.current?.clear();
     setMainClipEnded(true);
+    if (hasPrint) { setPhase('print'); return; }
     setEffectFailed(true);
     reveal();
   }, [reveal]);
@@ -186,6 +196,8 @@ export default function LotteryPage() {
     fit();
     // Warm shared artwork and fonts while idle, before a winner is selected.
     Promise.all([loadCanvasFonts(), loadWinnerCardAssets()]).catch(() => {});
+    // and the scene films and sounds (/brand), so no scene waits on the network
+    void preloadBrand();
     window.addEventListener('resize', fit);
     EFFECT_IDS.forEach((id) =>
       fetch(`/effects/${id}.json?v=${ASSET_V}`).then((r) => r.json()).then((d) => { if (d.id === id) effects.current[id] = d; }).catch(() => {}),
@@ -237,9 +249,13 @@ export default function LotteryPage() {
   const [playingSrc, setPlayingSrc] = useState<string | null>(null);
   useEffect(() => {
     if (phase !== 'idle') return;
+    if (usesFolkPrint(nextCount)) {
+      const image = new Image();
+      image.src = printUrl('ruoc-rong');
+    }
     const file = nextConcrete && `${nextConcrete}-${videoQuality}.mp4`;
     storedMain.current = file ? { file, blob: storedClip(file) } : null;
-  }, [nextConcrete, phase, videoQuality]);
+  }, [nextConcrete, nextCount, phase, videoQuality]);
   useEffect(() => {
     if (!playingSrc) return;
     const video = videoRefs.current[active];
@@ -247,7 +263,7 @@ export default function LotteryPage() {
   }, [active, playingSrc]);
 
   // The clip and reveal finish in either order. Select one source for the ending loop after both.
-  const loopFile = phase === 'result' && mainClipEnded && plan ? `${plan.effect}-${videoQuality}-idle.mp4` : null;
+  const loopFile = phase === 'result' && mainClipEnded && plan && !usesFolkPrint(plan.winners.length) ? `${plan.effect}-${videoQuality}-idle.mp4` : null;
   useEffect(() => {
     const idleVideo = idleVideoRef.current;
     if (!loopFile || !idleVideo) return;
@@ -293,6 +309,7 @@ export default function LotteryPage() {
     setActive(p.effect);
     setPlan(p);
     void refresh();
+    run.hasPrint = usesFolkPrint(p.winners.length);
     try {
       const engine = overlay.current;
       const video = videoRefs.current[p.effect];
@@ -306,12 +323,12 @@ export default function LotteryPage() {
       const [data] = await withTimeout(Promise.all([tracking, loadCanvasFonts(), artwork]), 10000);
       if (playback.current !== run) return;
       traceMark('assets');
-      // play from memory: wait for the whole clip (if it does not arrive in time, stream it as before)
+      // Group rounds can start streaming immediately when the machine has no saved clip.
       const file = `${p.effect}-${videoQuality}.mp4`;
       const stored = storedMain.current?.file === file ? storedMain.current.blob : storedClip(file);
       storedMain.current = null;
-      const whole = stored.then((hit) => hit ?? downloadClip(file, run.clipAbort.signal));
-      const blob = await withTimeout(whole, 30000).catch(() => null);
+      const whole = run.hasPrint ? stored : stored.then((hit) => hit ?? downloadClip(file, run.clipAbort.signal));
+      const blob = await withTimeout(whole, run.hasPrint ? 1500 : 30000).catch(() => null);
       run.clipAbort.abort();
       if (playback.current !== run) return;
       traceMark(blob ? 'clip:blob' : 'clip:stream');
@@ -335,7 +352,10 @@ export default function LotteryPage() {
         video.pause();
         setMainClipEnded(true);
         sendPerf(engine);
-        if (p.winners.length > 1) reveal();
+        if (run.hasPrint) {
+          engine.clear();
+          setPhase('print');
+        }
       };
       run.finishClip = finishClip;
       traceMark('playing');
@@ -397,10 +417,12 @@ export default function LotteryPage() {
   }, [refresh]);
 
   const skip = useCallback(() => {
+    if (phaseRef.current === 'print') { finishPrint(); return; }
     if (phaseRef.current !== 'playing' || !plan) return;
+    if (usesFolkPrint(plan.winners.length)) { playback.current?.finishClip?.(); return; }
     const d = effects.current[plan.effect];
     if (d) overlay.current?.skipTo(d.vortex - 0.6);
-  }, [plan]);
+  }, [plan, finishPrint]);
 
   const absent = async (winner: Winner) => {
     if (!plan || phaseRef.current !== 'result' || absentPending.current || absentIds.includes(winner.drawId)) return;
@@ -434,7 +456,7 @@ export default function LotteryPage() {
     const onKey = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement) return;
       if (e.code === 'Space' || e.code === 'Enter') {
-        if (e.target instanceof HTMLElement && e.target.closest('button, a, .batch-winner-list')) return;
+        if (e.target instanceof HTMLElement && e.target.closest('button, a, .batch-winner-list, [data-winner-scroll]')) return;
         e.preventDefault();
         if (phaseRef.current === 'idle') spin();
         else next();
@@ -456,12 +478,16 @@ export default function LotteryPage() {
   return (
     <div className={`show phase-${phase}${revealed ? ' revealed' : ''}`}>
       {show?.mode === 'test' && show.settings.showModeBadge !== false && <div className="mode-badge">CHẾ ĐỘ THỬ</div>}
-      <div className="stage" ref={stageRef}>
+      <div className="stage" ref={stageRef} onDoubleClick={(event) => {
+        if (phase === 'result' && !showWinnerList && event.target instanceof Element && !event.target.closest('button, a')) {
+          overlay.current?.replayWaterAt(event.clientX, event.clientY);
+        }
+      }}>
         {EFFECT_IDS.map((id) => (
           <video
             key={id}
             ref={(el) => { videoRefs.current[id] = el; }}
-            className={`fx-video${active === id && (phase === 'playing' || phase === 'result') ? ' on' : ''}`}
+            className={`fx-video${active === id && (phase === 'playing' || phase === 'print' || phase === 'result') ? ' on' : ''}`}
             src={active === id && playingSrc ? playingSrc : undefined}
             preload="auto"
             playsInline
@@ -499,7 +525,7 @@ export default function LotteryPage() {
           </div>
           <div className="dock">
             <button className="spin" disabled={!show?.eligible || phase !== 'idle'} onClick={() => spin()}>
-              <span>{phase === 'loading' ? '...' : 'QUAY'}</span>
+              <span>{phase === 'loading' ? 'Đang tải…' : 'QUAY'}</span>
               {nextCount > 1 && <small>{nextCount} người</small>}
             </button>
           </div>
@@ -513,13 +539,17 @@ export default function LotteryPage() {
         )}
       </div>
 
-      {plan && revealed && showWinnerList && (
+      {plan && groupDraw && phase !== 'idle' &&
+        <GroupResults key={plan.drawId} plan={plan} absentIds={absentIds} pending={markingAbsent}
+          onAbsent={absent} onNext={next} printPhase={phase === 'result' ? 'result' : phase === 'print' ? 'print' : 'preload'} onPrintEnd={finishPrint}
+          muted={muted} />}
+
+      {plan && revealed && !groupDraw && effectFailed && (
         <section className="batch-result" aria-labelledby="batch-result-title">
           <header className="batch-result-header">
             <div>
               <p className="batch-result-eyebrow">Kết quả lượt quay</p>
               <h2 id="batch-result-title">Chúc mừng người trúng giải!</h2>
-              {!groupDraw && plan.description && <p className="batch-prize" title={plan.description}>{plan.description}</p>}
             </div>
             <span className="batch-result-count">{plan.winners.length} người</span>
           </header>

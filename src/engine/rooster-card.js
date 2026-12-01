@@ -6,7 +6,7 @@ const W = 1360, H = 740, AX = 20, AY = 75, AW = 1320, AH = 590, TAU = Math.PI * 
 // artNoSun: the same artwork with its sun lifted out (built once from it, gaps in the ornament filled), for the reveal.
 let art, artNoSun, pending;
 export function loadRoosterCardAssets() {
-  if (!pending) pending = Promise.all([['rooster-pearl-sun-v1', i => { art = i; }], ['rooster-pearl-nosun-v1', i => { artNoSun = i; }]].map(([name, set]) => new Promise(resolve => {
+  if (!pending) pending = Promise.all([['rooster-pearl-sun-v1', i => { art = i; }], ['rooster-pearl-nosun-v2', i => { artNoSun = i; }]].map(([name, set]) => new Promise(resolve => {
     const image = new Image();
     image.onload = () => { set(image); resolve(); };
     image.onerror = () => { pending = undefined; resolve(); };
@@ -60,10 +60,10 @@ function coreMasks() {
   gi.putImageData(di, 0, 0); go.putImageData(dout, 0, 0);
   return masks = { inner, outer };
 }
-function maskedArt(mask, scale) {
+function maskedArt(mask, scale, source = art) {
   const c = document.createElement('canvas'); c.width = Math.round(W * scale); c.height = Math.round(H * scale);
   const g = c.getContext('2d'); g.scale(scale, scale);
-  if (art) g.drawImage(art, AX, AY, AW, AH);
+  if (source) g.drawImage(source, AX, AY, AW, AH);
   g.globalCompositeOperation = 'destination-in'; g.drawImage(mask, 0, 0, W, H);
   return c;
 }
@@ -73,16 +73,33 @@ export function roosterWinnerCard(o, scale = 1) {
   canvas.width = Math.round(W * scale); canvas.height = Math.round(H * scale);
   const x = canvas.getContext('2d'); x.scale(scale, scale);
   // Match the other collectible cards' footprint, including room for the sun and clouds.
-  if (art) x.drawImage(maskedArt(coreMasks().inner, scale), 0, 0, W, H);
-  function text(value, y, size, color, weight = 700) {
-    if (!value) return;
-    x.textAlign = 'center'; x.textBaseline = 'middle';
-    do { x.font = `${weight} ${size}px "Be Vietnam Pro", sans-serif`; if (x.measureText(String(value)).width <= 530) break; size--; } while (size > 1);
-    x.fillStyle = color; x.fillText(String(value), 757, y);
+  if (art) x.drawImage(maskedArt(coreMasks().inner, scale, artNoSun || art), 0, 0, W, H);
+  function text(value, y, size, color, weight = 700, target = x) {
+    if (!value) return 0;
+    target.textAlign = 'center'; target.textBaseline = 'middle';
+    let width;
+    do { target.font = `${weight} ${size}px "Be Vietnam Pro", sans-serif`; width = target.measureText(String(value)).width; if (width <= 530) break; size--; } while (size > 1);
+    target.fillStyle = color; target.fillText(String(value), 757, y);
+    return width;
   }
-  x.shadowColor = '#ffffff'; x.shadowBlur = 5;
-  text(o.name, 361, 67, '#244f50', 800);
-  text(o.vietnameseName, 411, 31, '#396c69');
+  let lettering, lit;
+  if (o.live && (o.name || o.vietnameseName)) {
+    lettering = document.createElement('canvas');
+    lettering.width = canvas.width; lettering.height = canvas.height;
+  }
+  const ink = lettering ? lettering.getContext('2d') : x;
+  if (lettering) ink.scale(scale, scale);
+  ink.shadowColor = x.shadowColor = '#ffffff'; ink.shadowBlur = x.shadowBlur = 5;
+  // Where each row of lettering starts: the failed peek's beam leaks just the first letter or so of them.
+  const starts = [[361, text(o.name, 361, 67, '#244f50', 800, ink)], [411, text(o.vietnameseName, 411, 31, '#396c69', 700, ink)]]
+    .filter(([, width]) => width > 0).map(([row, width]) => [row, 757 - width / 2]);
+  if (lettering) {
+    x.save(); x.shadowBlur = 0; x.drawImage(lettering, 0, 0, W, H); x.restore();
+    lit = document.createElement('canvas'); lit.width = canvas.width; lit.height = canvas.height;
+    const gold = lit.getContext('2d'); gold.drawImage(lettering, 0, 0);
+    gold.globalCompositeOperation = 'source-in'; gold.fillStyle = '#f9bf59';
+    gold.fillRect(0, 0, lit.width, lit.height);
+  }
   const words = String(o.description || '').trim().split(/\s+/).filter(Boolean);
   let lines = [], size = 23;
   do {
@@ -97,7 +114,7 @@ export function roosterWinnerCard(o, scale = 1) {
   } while (size > 1);
   lines.forEach((line, i) => text(line, 458 + (i - (lines.length - 1) / 2) * 27, size, '#244f50', 600));
   text(o.info, 512, 25, '#866330', 600);
-  return { canvas, w: W, h: H };
+  return { canvas, w: W, h: H, lettering, lit, starts };
 }
 
 // ---- Moving artwork (WebGL) ----
@@ -145,11 +162,15 @@ function bindArt(g, src) {
   g.texImage2D(g.TEXTURE_2D, 0, g.RGBA, g.RGBA, g.UNSIGNED_BYTE, src);
   for (const [k, v] of [[g.TEXTURE_MIN_FILTER, g.LINEAR], [g.TEXTURE_MAG_FILTER, g.LINEAR], [g.TEXTURE_WRAP_S, g.CLAMP_TO_EDGE], [g.TEXTURE_WRAP_T, g.CLAMP_TO_EDGE]]) g.texParameteri(g.TEXTURE_2D, k, v);
 }
-let still;
+const stillLayers = new WeakMap();
 function drawMovingArt(ctx, time, width, height, src = art) {
   if (!art) return;
   const g = glInit();
-  if (!g) { still ||= maskedArt(coreMasks().outer, 1); ctx.drawImage(still, 0, 0, width, height); return; }
+  if (!g) {
+    if (!stillLayers.has(src)) stillLayers.set(src, maskedArt(coreMasks().outer, 1, src));
+    ctx.drawImage(stillLayers.get(src), 0, 0, width, height);
+    return;
+  }
   bindArt(g, src);
   // Render near the on-screen resolution, in coarse steps so a zooming card does not reallocate every frame.
   const T = ctx.getTransform(), k = Math.min(2, Math.max(.5, Math.round(Math.hypot(T.a, T.b) * width / W * 4) / 4));
@@ -187,71 +208,75 @@ function pollen(ctx, t) {
   ctx.restore();
 }
 
-// age: seconds since the card arrived in the show, for its reveal (ROOSTER_REVEAL); without it the card is at rest.
-export function roosterForeground(ctx, time, width, height, age) {
-  const L = age !== undefined && age < RR.calm && glInit() ? liveArt() : null;
-  if (!L) {
-    drawMovingArt(ctx, time, width, height);
-    if (time === 0) return;
-    ctx.save(); ctx.scale(width / W, height / H);
-    pollen(ctx, time);
-    ctx.restore();
-    return;
-  }
-  const sun = sunState(age, time);
-  // until the blast the sun lies under the frame's silk (the veiled artwork lets it through the plain pearl)
-  if (sun.under) {
-    ctx.save(); ctx.scale(width / W, height / H);
-    // where the pearl over the sun is cleared but the hem hides the sun, pearl ground fills in
-    ctx.save(); ctx.beginPath(); ctx.ellipse(SUN_NAME.x, SUN_NAME.y, SUN_NAME.r + 14, SUN_NAME.r * SUN_NAME.sy + 14, 0, 0, TAU); ctx.clip();
-    const pearl = ctx.createLinearGradient(0, SUN_NAME.y - 150, 0, HEM_Y + 30); pearl.addColorStop(0, '#f6efe4'); pearl.addColorStop(1, '#eee4d4');
-    ctx.fillStyle = pearl; ctx.fillRect(SUN_NAME.x - 200, SUN_NAME.y - 200, 400, HEM_Y + 60 - (SUN_NAME.y - 200)); ctx.restore();
-    hemClip(ctx, time); sunDisc(ctx, sun); ctx.restore();
-  }
-  drawMovingArt(ctx, time, width, height, sun.under ? L.veiled : L.plain);
-  // once the sun is home, the untouched artwork (its own sun, its own head) fades back in over the live one
-  const back = clamp01((age - RR.land) / (RR.calm - RR.land));
-  if (back > 0) { ctx.save(); ctx.globalAlpha *= back; drawMovingArt(ctx, time, width, height); ctx.restore(); }
+// All cues use seconds since this card arrived. Both renderers can seek directly to any frame.
+export const ROOSTER_REVEAL = {
+  pecks: [1.15, 1.62, 2.02], crow1: 2.57, peek: 2.94, dip: 3.46,
+  look: 3.64, windup: 4.26, crow2: 5.08, glint: 6.30, sunrise: 6.60,
+  beam: 7.50, high: 8.40, name: 8.75, calm: 9.20,
+};
+const RR = ROOSTER_REVEAL;
+// The sun where the original artwork paints it (measured on rooster-pearl-sun-v1: centre 722,262, radius 261 px),
+// stretched with the art into an upright ellipse. It sits behind the upper clouds and shows only through their gaps.
+const SUN = { x: 459, y: 288.5, r: 158.6, sy: 212.7 / 158.6 };
+const SUN_RY = SUN.r * SUN.sy;
+// Below SKY the cloud border is solid, so the sun is never drawn there (nor over the lettering or below the card).
+// At BURIED its top is just under that line: fully hidden. PEEK lifts its crown just over the cloud tops.
+const SKY = 302, BURIED = SKY + SUN_RY + 4, PEEK = 162;
+const GEM = { x: 653, y: 136 };
+const clamp01 = v => Math.max(0, Math.min(1, v));
+
+// The failed peek's sunbeam reaches the start of the name, uncovers about one letter, then pulls back with the sun.
+// While it does, the front is a small value up to LEAK_F (far below where the real sweep starts, 435 / W) that
+// frontPx places from the card's own lettering, since names differ in width.
+const LEAK_F = .02, LEAK_PX = 46;
+function leakOf(age) {
+  return smooth(SUN_PEEK.up + .18, SUN_PEEK.top + .08, age) * (1 - smooth(SUN_PEEK.hold - .05, SUN_PEEK.hold + .3, age));
+}
+export function roosterFront(age) {
+  if (age <= RR.beam) return LEAK_F * leakOf(age);
+  if (age >= RR.name) return 1;
+  // Both lines of lettering fit between x=492 and x=1022.
+  return (435 + 870 * smooth(RR.beam, RR.name, age)) / W;
+}
+
+// card: the full card (with the name), whose lettering the failed peek's beam leaks from.
+export function roosterForeground(ctx, time, width, height, age, card) {
+  const plate = age !== undefined && age < RR.calm ? liveArt() : null;
+  if (!plate && artNoSun) drawSun(ctx, width, height, RR.calm);
+  drawMovingArt(ctx, time, width, height, plate || artNoSun || art);
+  if (time === 0 && !plate) return;
   ctx.save(); ctx.scale(width / W, height / H);
-  if (sun.under) { sunGlow(ctx, sun, .75); hem(ctx, time, 1); }
+  if (plate) {
+    const settle = smooth(RR.high, RR.calm, age);
+    if (settle > 0) {
+      ctx.save(); ctx.globalAlpha *= settle;
+      drawMovingArt(ctx, time, W, H, artNoSun); ctx.restore();
+    }
+    grain(ctx, age);
+    const pose = headPose(age);
+    ctx.save(); ctx.globalAlpha *= 1 - settle; drawHead(ctx, pose); ctx.restore();
+    drawBreath(ctx, age, posedPoint(pose, BEAK));
+    rimLight(ctx, age);
+    const glint = smooth(RR.glint, RR.sunrise, age) * (1 - smooth(RR.sunrise, RR.sunrise + .38, age));
+    if (glint > 0) {
+      const [dx, dy] = gl ? displace(GEM.x, GEM.y, time) : [0, 0];
+      ctx.save(); ctx.translate(GEM.x + dx, GEM.y + dy); ctx.globalAlpha *= glint;
+      ctx.scale(1, .76); lightSpot(ctx, 0, 0, 25);
+      ctx.beginPath(); ctx.moveTo(-15, 0); ctx.quadraticCurveTo(-2, -1, 0, -17);
+      ctx.quadraticCurveTo(2, -1, 15, 0); ctx.quadraticCurveTo(2, 1, 0, 17);
+      ctx.quadraticCurveTo(-2, 1, -15, 0); ctx.fillStyle = '#fff9d9'; ctx.fill(); ctx.restore();
+    }
+    nameBeam(ctx, age, card);
+  }
   pollen(ctx, time);
-  grain(ctx, age);
-  const p = headPose(age, time);
-  ctx.save(); ctx.globalAlpha *= 1 - back; drawHead(ctx, p); ctx.restore();
-  crowWaves(ctx, age, posedPoint(p, BEAK));
-  // blown off the card it flies over everything; after that it sets behind the card (roosterBackground)
-  if (!sun.under && !sun.behind) { sunGlow(ctx, sun); sunDisc(ctx, sun); }
   ctx.restore();
 }
 
-/* ---------- the reveal: a blazing sun sits over the name, its top veiled by the card's own silk clouds, leaving only
-   the department; the rooster pecks at grain, crows once and only stirs the sun, gathers itself and crows again: the
-   sun is blown off the card toward its place in the sky, uncovering the name, and comes gently back down behind the
-   clouds into that place. There is only ever one sun: the artwork's own is lifted out until this one is home. ---------- */
-// Seconds after the card arrives. pecks: the rooster pecks at the grain; windup1/crow1: a first crow, which only
-// nudges the sun; windup2/crow2: the real one; blast: it reaches the sun and throws it off the card (the name is
-// uncovered as it goes); name: the sun is clear of the name; out: the sun has left the card; back: it comes down
-// behind the clouds; land: it is in its place; calm: the card is the artwork again, untouched.
-export const ROOSTER_REVEAL = { pecks: [1.6, 2.1, 2.5, 2.8], windup1: 3.0, crow1: 3.45, windup2: 4.05, crow2: 4.6, blast: 4.85, name: 5.15, out: 5.4, back: 5.4, land: 7.1, calm: 7.7 };
-const RR = ROOSTER_REVEAL;
 // The rooster's head and neck (card coordinates), the neck base it turns on, its beak; the grain on the ground.
 const HEADP = [[1084, 402], [1094, 382], [1103, 348], [1124, 338], [1151, 355], [1155, 396], [1147, 422], [1145, 449], [1100, 459], [1090, 432]];
 const PIVOT = { x: 1122, y: 452 }, BEAK = { x: 1092, y: 405 }, HBOX = { x: 1050, y: 320, w: 130, h: 160 };
 const GRAIN = [[1062, 462], [1050, 468], [1073, 470], [1041, 460], [1057, 475]];
-// The sun: over the name at first, low enough that the frame's silk band only crosses its top; blown up off the
-// card toward its place; then home, where the artwork's sun is (an ellipse there: the artwork is stretched).
-const SUN_NAME = { x: 757, y: 332, r: 165, sy: .78 }, SUN_HOME = { x: 458, y: 289, r: 158, sy: 1.34 }; // measured from the artwork's own sun
-// blown diagonally up toward its own corner, past it and off the card's top left; then, behind the card, it backs
-// down into its place
-const SUN_UP = { x: -170, y: -250 }, SUN_ARC = { x: 200, y: -330 };
-const clamp01 = v => v < 0 ? 0 : v > 1 ? 1 : v;
-const easeOut = k => 1 - (1 - clamp01(k)) ** 3, easeIn = k => clamp01(k) ** 3;
-const easeInOut = k => { k = clamp01(k); return k < .5 ? 4 * k * k * k : 1 - (-2 * k + 2) ** 3 / 2; };
-const pulse = (age, t, rise, fall) => age < t ? 0 : age < t + rise ? easeOut((age - t) / rise) : 1 - easeInOut((age - t - rise) / fall);
-
-// The live artwork, from the sunless artwork: the head moved out (its place filled with the pearl ground), and a veiled copy in which the plain
-// pearl ground over the sun is clear: the sun drawn under it shows through the pearl but stays under the frame's
-// coloured silk and gold, which veil its top. The head is its own sprite.
+// The repaired cloud plate keeps real transparent openings for the rising sun.
 let live, headSprite;
 function liveArt() {
   if (live || !art || !artNoSun) return live;
@@ -264,73 +289,35 @@ function liveArt() {
   const [gx0, gy0] = toImg(1085, 340), [gx1, gy1] = toImg(1150, 460), cream = f.createLinearGradient(gx0, gy0, gx1, gy1);
   cream.addColorStop(0, '#f6efe4'); cream.addColorStop(.5, '#efe6d8'); cream.addColorStop(1, '#f3ebdf');
   f.fillStyle = cream; f.fillRect(0, 0, iw, ih); f.globalCompositeOperation = 'destination-in'; f.drawImage(mask, 0, 0);
-  const plain = layer(), pl = plain.getContext('2d'); pl.drawImage(artNoSun || art, 0, 0); pl.drawImage(fill, 0, 0);
-  const veiled = layer(), vl = veiled.getContext('2d'); vl.drawImage(plain, 0, 0);
-  const [scx, scy] = toImg(SUN_NAME.x, SUN_NAME.y), rx = SUN_NAME.r * kx, ry = SUN_NAME.r * SUN_NAME.sy * ky;
-  const bx = Math.max(0, Math.floor(scx - rx)), by = Math.max(0, Math.floor(scy - ry)), bw = Math.min(iw - bx, Math.ceil(rx * 2)), bh = Math.min(ih - by, Math.ceil(ry * 2));
-  const img = vl.getImageData(bx, by, bw, bh), d = img.data;
-  for (let j = 0; j < bh; j++) for (let i = 0; i < bw; i++) {
-    const e = Math.hypot((bx + i - scx) / rx, (by + j - scy) / ry), inside = clamp01((1 - e) / .04);
-    if (!inside) continue;
-    const p = (j * bw + i) * 4, hi = Math.max(d[p], d[p + 1], d[p + 2]), lo = Math.min(d[p], d[p + 1], d[p + 2]);
-    // plain pearl: bright and nearly colourless; the silk, the glittering sand band and the gold all keep their colour
-    const pearl = clamp01((.16 - (hi - lo) / (hi || 1)) / .08) * clamp01((hi - 185) / 30);
-    d[p + 3] *= 1 - pearl * inside;
-  }
-  vl.putImageData(img, bx, by);
+  const plain = layer(), pl = plain.getContext('2d');
+  pl.drawImage(artNoSun, 0, 0); pl.drawImage(fill, 0, 0);
   headSprite = document.createElement('canvas'); headSprite.width = HBOX.w * 2; headSprite.height = HBOX.h * 2;
   const h = headSprite.getContext('2d'); h.scale(2, 2); h.translate(-HBOX.x, -HBOX.y);
   h.drawImage(art, AX, AY, AW, AH);
   h.setTransform(1, 0, 0, 1, 0, 0); h.globalCompositeOperation = 'destination-in';
   h.drawImage(mask, (HBOX.x - AX) * kx, (HBOX.y - AY) * ky, HBOX.w * kx, HBOX.h * ky, 0, 0, headSprite.width, headSprite.height);
-  return live = { plain, veiled };
+  return live = plain;
 }
 
 // The head's turn about the neck base (negative: beak down and forward) and its puff.
-function headPose(age, time) {
-  let rot = Math.sin(time * 2.2) * .03, s = 1;
+function headPose(age) {
+  let rot = 0;
   for (const t of RR.pecks) {
-    if (age >= t - .13 && age < t) rot += -1 * easeIn((age - t + .13) / .13);
-    else if (age >= t && age < t + .06) rot += -1;
-    else if (age >= t + .06 && age < t + .28) rot += -1 * (1 - easeOut((age - t - .06) / .22));
+    rot -= .89 * smooth(t - .15, t, age) * (1 - smooth(t + .03, t + .23, age));
   }
-  // the first crow: a modest rear, a short crow, and a sheepish settle
-  if (age >= RR.windup1 && age < RR.crow1) { const k = easeInOut((age - RR.windup1) / (RR.crow1 - RR.windup1)); rot += .1 * k; s += .03 * k; }
-  else if (age >= RR.crow1 && age < RR.windup2) {
-    const k = easeOut((age - RR.crow1) / .1), back = easeInOut((age - RR.crow1 - .35) / .25);
-    rot += (.1 + .2 * k) * (1 - back); s += .03 * (1 - back);
-  }
-  // the second: it rears right back, chest out, and crows with everything it has
-  if (age >= RR.windup2 && age < RR.crow2) { const k = easeInOut((age - RR.windup2) / (RR.crow2 - RR.windup2)); rot += .24 * k; s += .08 * k; }
-  else if (age >= RR.crow2) {
-    const k = easeOut((age - RR.crow2) / .1), back = easeInOut((age - RR.out) / (RR.back + .3 - RR.out));
-    rot += (.24 + .36 * k) * (1 - back) + Math.sin(age * 55) * .03 * (1 - clamp01((age - RR.crow2) / .8)); s += .08 * (1 - back);
-  }
-  return { rot, s };
+  const first = smooth(RR.crow1 - .32, RR.crow1 + .08, age) * (1 - smooth(RR.peek, RR.dip, age));
+  const tilt = smooth(RR.peek, RR.look, age) * (1 - smooth(RR.windup, RR.crow2, age));
+  const inhale = smooth(RR.windup, RR.crow2 - .12, age) * (1 - smooth(RR.crow2, RR.crow2 + .20, age));
+  const blow = smooth(RR.crow2 - .04, RR.crow2 + .22, age) * (1 - smooth(RR.glint, RR.sunrise + .20, age));
+  return {
+    rot: rot + .32 * first - .28 * tilt + .40 * inhale - .28 * blow,
+    sx: 1 + .09 * inhale + .03 * first,
+    sy: 1 - .13 * inhale + .17 * blow + .03 * first,
+  };
 }
 function posedPoint(p, q) {
-  const dx = (q.x - PIVOT.x) * p.s, dy = (q.y - PIVOT.y) * p.s, c = Math.cos(p.rot), n = Math.sin(p.rot);
+  const dx = (q.x - PIVOT.x) * p.sx, dy = (q.y - PIVOT.y) * p.sy, c = Math.cos(p.rot), n = Math.sin(p.rot);
   return { x: PIVOT.x + dx * c - dy * n, y: PIVOT.y + dx * n + dy * c };
-}
-// Where the sun is, how big, its squash, how fiercely it burns; under: under the frame's silk (before the blast);
-// behind: drawn behind the card (as it sets).
-function sunState(age, time) {
-  const blaze = 1 + .2 * Math.sin(time * 2.4) + .5 * clamp01((age - RR.windup2) / (RR.blast - RR.windup2));
-  if (age < RR.blast) {
-    // the first crow only stirs it: a little lift and a shiver, then it settles back
-    const stir = pulse(age, RR.crow1 + .2, .12, .7), shiver = age > RR.crow1 + .2 && age < RR.crow1 + 1 ? Math.sin(age * 40) * 2.5 * (1 - (age - RR.crow1 - .2) / .8) : 0;
-    const quake = age > RR.crow2 ? Math.sin(age * 70) * 4 * clamp01((age - RR.crow2) / .25) : 0;
-    return { ...SUN_NAME, x: SUN_NAME.x - 6 * stir + shiver + quake, y: SUN_NAME.y - 8 * stir, blaze, spin: time * .15, under: true, behind: false };
-  }
-  if (age < RR.out) {
-    // blown diagonally up toward its corner and off the card's top left, shrinking and spinning as it goes
-    const k = easeIn((age - RR.blast) / (RR.out - RR.blast));
-    return { x: SUN_NAME.x + (SUN_UP.x - SUN_NAME.x) * k, y: SUN_NAME.y + (SUN_UP.y - SUN_NAME.y) * k, r: SUN_NAME.r * (1 - .35 * k), sy: SUN_NAME.sy + (1 - SUN_NAME.sy) * k, blaze: 1.7, spin: time * .15 + k * 3, under: false, behind: false };
-  }
-  // off the card it slips behind, then backs down along a gentle curve, easing behind the clouds into its place
-  const k = easeInOut((age - RR.back) / (RR.land - RR.back)), u = 1 - k;
-  const x = u * u * SUN_UP.x + 2 * u * k * SUN_ARC.x + k * k * SUN_HOME.x, y = u * u * SUN_UP.y + 2 * u * k * SUN_ARC.y + k * k * SUN_HOME.y;
-  return { x, y, r: SUN_NAME.r * .65 + (SUN_HOME.r - SUN_NAME.r * .65) * k, sy: 1 + (SUN_HOME.sy - 1) * k * k, blaze: 1.1 - .5 * k, spin: time * .15, under: false, behind: true };
 }
 let grit;
 function sunGrit() {
@@ -344,8 +331,9 @@ function sunGrit() {
 // slow-turning rays, drawn separately so it can shine over the silk that veils the disc.
 function sunDisc(ctx, s) {
   ctx.save(); ctx.translate(s.x, s.y); ctx.scale(1, s.sy);
-  const disc = ctx.createRadialGradient(-s.r * .3, -s.r * .35, s.r * .05, 0, 0, s.r);
-  disc.addColorStop(0, '#f2603a'); disc.addColorStop(.35, '#c8261c'); disc.addColorStop(.8, '#8e0f17'); disc.addColorStop(1, '#640812');
+  // The artwork's sun: deep oxblood on the left, warming to vermilion toward its upper right edge.
+  const disc = ctx.createRadialGradient(s.r * .55, -s.r * .5, s.r * .05, -s.r * .15, s.r * .1, s.r * 1.15);
+  disc.addColorStop(0, '#d4603c'); disc.addColorStop(.22, '#a8291c'); disc.addColorStop(.55, '#7c0806'); disc.addColorStop(1, '#5a0403');
   ctx.beginPath(); ctx.arc(0, 0, s.r, 0, TAU); ctx.fillStyle = disc; ctx.fill();
   ctx.save(); ctx.clip(); ctx.fillStyle = ctx.createPattern(sunGrit(), 'repeat'); ctx.fillRect(-s.r, -s.r, s.r * 2, s.r * 2); ctx.restore();
   ctx.globalCompositeOperation = 'lighter';
@@ -354,61 +342,81 @@ function sunDisc(ctx, s) {
   ctx.fillStyle = rim; ctx.beginPath(); ctx.arc(0, 0, s.r * 1.03, 0, TAU); ctx.fill();
   ctx.restore();
 }
-// Where the silk crosses the top of the sun, its hem is not a straight line but a run of cloud scallops with small
-// curls at their joins, stitched in gold like the artwork's own clouds; it drifts a little. HEM: the scallops' joins.
-// Joins [x, rise] and each scallop's depth, uneven on purpose, like cloud billows rather than a curtain.
-const HEM_Y = 262, HEM = [[578, -8], [640, 6], [738, -6], [792, 12], [884, -2], [944, -14]], DEPTH = [.32, .5, .36, .44, .28];
-function hemPoints(time) {
-  return HEM.map(([x, rise], i) => [x, HEM_Y + rise + Math.sin(time * .7 + i * 1.9) * 3]);
+// The curves follow the rooster's tail and the gilded upper border in the original image's pixels.
+const RIM = 'M1740 568 C1800 596 1868 548 1914 468 S2011 321 2080 294 C2019 295 1996 284 1960 275 S1843 271 1822 220 C1801 184 1789 168 1760 167 S1713 131 1689 119 C1620 145 1600 178 1555 168 S1499 150 1449 146 C1421 141 1434 111 1403 101 S1351 96 1324 108 C1278 127 1257 112 1204 110 S1115 86 1075 86 Q1050 86 1040 75 Q1005 103 955 100 T849 116';
+let rim;
+function lightSpot(ctx, x, y, r) {
+  const halo = ctx.createRadialGradient(x, y, 0, x, y, r);
+  halo.addColorStop(0, '#fffde3'); halo.addColorStop(.16, '#ffe499');
+  halo.addColorStop(.46, 'rgba(255,176,54,.68)'); halo.addColorStop(1, 'rgba(255,162,42,0)');
+  ctx.fillStyle = halo; ctx.fillRect(x-r, y-r, r*2, r*2);
 }
-function hemPath(ctx, time) {
-  const P = hemPoints(time);
-  ctx.moveTo(P[0][0], P[0][1]);
-  for (let i = 1; i < P.length; i++) {
-    const [ax, ay] = P[i - 1], [bx, by] = P[i], w = bx - ax, dp = DEPTH[i - 1], lean = i % 2 ? .02 : .18;
-    ctx.bezierCurveTo(ax + w * lean, ay + w * dp, bx - w * (.2 - lean), by + w * dp, bx, by);
+function rimLight(ctx, age) {
+  if (age <= RR.crow2 || age >= RR.sunrise + .22) return;
+  if (!rim) {
+    const measure = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    measure.setAttribute('d', RIM);
+    rim = { measure, path: new Path2D(RIM), length: measure.getTotalLength() };
   }
+  const phase = clamp01((age - RR.crow2) / (RR.sunrise - RR.crow2));
+  // A mostly constant travel speed keeps the head of the stroke easy to follow.
+  const distance = rim.length * (.72 * phase + .28 * smooth(0, 1, phase));
+  ctx.save(); ctx.translate(AX, AY); ctx.scale(AW / 2172, AH / 724);
+  ctx.globalAlpha *= smooth(0, .07, phase) * (1 - smooth(RR.sunrise, RR.sunrise + .22, age));
+  ctx.lineCap = 'round';
+  for (const [tail, width, color] of [[180, 16, 'rgba(187,93,14,.45)'], [116, 8, '#ffbd46'], [55, 3.5, '#ffffdc']]) {
+    const length = Math.min(distance, tail);
+    ctx.setLineDash([length, rim.length + 1]); ctx.lineDashOffset = length - distance;
+    ctx.strokeStyle = color; ctx.lineWidth = width; ctx.stroke(rim.path);
+  }
+  const tip = rim.measure.getPointAtLength(distance); lightSpot(ctx, tip.x, tip.y, 20);
+  ctx.restore();
 }
-// the sun's disc only shows below the hem
-function hemClip(ctx, time) {
-  ctx.beginPath(); ctx.moveTo(400, -100); ctx.lineTo(400, HEM_Y); hemPath(ctx, time); ctx.lineTo(1100, HEM_Y); ctx.lineTo(1100, -100); ctx.closePath();
-  ctx.rect(400, -100, 700, 900);
-  ctx.clip('evenodd');
+
+const BEAM_ORIGIN = { x: 489, y: 182 };
+// The beam's foot, as the sweep's front in card pixels; px: frontPx's value.
+const beamX = (px, y) => BEAM_ORIGIN.x + (px - 22 - BEAM_ORIGIN.x) * (y - BEAM_ORIGIN.y) / (384 - BEAM_ORIGIN.y);
+// During the leak, move the beam's slanted edge from just before the lettering to LEAK_PX into it, on whichever
+// row it reaches first, so no row shows more than about one letter.
+const canLeak = card => Boolean(card?.starts?.length);
+function frontPx(front, card) {
+  if (front > LEAK_F) return front * W;
+  const reach = -8 + (LEAK_PX + 8) * front / LEAK_F;
+  return Math.min(...card.starts.map(([row, left]) =>
+    22 + BEAM_ORIGIN.x + (left + reach - BEAM_ORIGIN.x) * (384 - BEAM_ORIGIN.y) / (row - BEAM_ORIGIN.y)));
 }
-function hem(ctx, time, a) {
-  const P = hemPoints(time);
-  ctx.save(); ctx.globalAlpha = a; ctx.lineCap = 'round';
-  // pearl silk shading just above the hem, so the edge reads as cloth
-  ctx.save(); ctx.beginPath(); ctx.moveTo(P[0][0], P[0][1] - 26); hemPath(ctx, time); ctx.lineTo(P[P.length - 1][0], P[P.length - 1][1] - 26); ctx.closePath(); ctx.clip();
-  const sh = ctx.createLinearGradient(0, HEM_Y - 30, 0, HEM_Y + 40); sh.addColorStop(0, 'rgba(250,244,234,0)'); sh.addColorStop(1, 'rgba(250,244,234,.9)');
-  ctx.fillStyle = sh; ctx.fillRect(560, HEM_Y - 40, 400, 120); ctx.restore();
-  for (const [w, c] of [[4, 'rgba(120,70,20,.35)'], [2.2, '#d9ad55'], [.9, '#fff1c4']]) { ctx.beginPath(); hemPath(ctx, time); ctx.strokeStyle = c; ctx.lineWidth = w; ctx.stroke(); }
-  // curls at the joins, and a second stitched line inside each scallop
-  ctx.strokeStyle = '#d9ad55'; ctx.lineWidth = 1.6;
-  for (let i = 1; i < P.length - 1; i++) { ctx.beginPath(); spiralCurl(ctx, P[i][0], P[i][1] - 2, 11, i % 2 ? 1 : -1); ctx.stroke(); }
-  ctx.lineWidth = 1; ctx.strokeStyle = 'rgba(217,173,85,.7)';
-  for (let i = 1; i < P.length; i++) {
-    const [ax, ay] = P[i - 1], [bx, by] = P[i], w = bx - ax, dp = DEPTH[i - 1];
-    ctx.beginPath(); ctx.moveTo(ax + w * .22, ay + 2); ctx.bezierCurveTo(ax + w * .3, ay + w * dp * .7, bx - w * .3, by + w * dp * .7, bx - w * .22, by + 2); ctx.stroke();
+
+export function roosterNameSweep(ctx, card, front, x, y, w, h) {
+  if (front <= LEAK_F && !canLeak(card)) return;
+  ctx.save(); ctx.translate(x, y); ctx.scale(w / W, h / H);
+  const top = 307, bottom = 445, px = frontPx(front, card);
+  const a = beamX(px, top), b = beamX(px, bottom);
+  ctx.beginPath(); ctx.moveTo(0, top); ctx.lineTo(a, top); ctx.lineTo(b, bottom); ctx.lineTo(0, bottom); ctx.closePath(); ctx.clip();
+  ctx.drawImage(card.lettering, 0, 0, W, H);
+  for (const [width, alpha] of [[38, .32], [20, .44], [8, .75]]) {
+    ctx.save(); ctx.beginPath(); ctx.moveTo(a-width, top); ctx.lineTo(a, top);
+    ctx.lineTo(b, bottom); ctx.lineTo(b-width, bottom); ctx.closePath(); ctx.clip();
+    ctx.globalAlpha *= alpha; ctx.drawImage(card.lit, 0, 0, W, H); ctx.restore();
   }
   ctx.restore();
 }
-function spiralCurl(ctx, cx, cy, r, dir) {
-  for (let k = 0; k <= 24; k++) {
-    const f = k / 24, a = Math.PI * .5 + dir * f * TAU * 1.1, rr = r * (1 - f * .75);
-    k ? ctx.lineTo(cx + Math.cos(a) * rr, cy + Math.sin(a) * rr) : ctx.moveTo(cx + Math.cos(a) * rr, cy + Math.sin(a) * rr);
-  }
-}
-function sunGlow(ctx, s, k = 1) {
-  ctx.save(); ctx.translate(s.x, s.y); ctx.scale(1, s.sy); ctx.globalCompositeOperation = 'lighter';
-  const R = s.r * (1.8 + .2 * s.blaze), co = ctx.createRadialGradient(0, 0, s.r * .8, 0, 0, R);
-  co.addColorStop(0, `rgba(255,90,40,${.5 * s.blaze * k})`); co.addColorStop(.45, `rgba(240,40,20,${.2 * s.blaze * k})`); co.addColorStop(1, 'rgba(200,10,0,0)');
-  ctx.fillStyle = co; ctx.fillRect(-R, -R, R * 2, R * 2);
-  ctx.rotate(s.spin);
-  for (let i = 0; i < 18; i++) {
-    const a = i / 18 * TAU, len = s.r * (1.3 + .22 * Math.sin(i * 2.3) + .18 * s.blaze);
-    ctx.beginPath(); ctx.moveTo(Math.cos(a - .05) * s.r, Math.sin(a - .05) * s.r); ctx.lineTo(Math.cos(a) * len, Math.sin(a) * len); ctx.lineTo(Math.cos(a + .05) * s.r, Math.sin(a + .05) * s.r); ctx.closePath();
-    ctx.fillStyle = `rgba(255,120,60,${.16 * s.blaze * k})`; ctx.fill();
+
+function nameBeam(ctx, age, card) {
+  const front = roosterFront(age), leak = age <= RR.beam;
+  if (front <= 0 || age >= RR.name || (leak && !canLeak(card))) return;
+  const { x: sourceX, y: sourceY } = BEAM_ORIGIN;
+  ctx.save(); ctx.globalCompositeOperation = 'screen';
+  ctx.globalAlpha *= leak ? .85 * leakOf(age) : smooth(RR.beam, RR.beam + .15, age) * (1 - smooth(RR.name - .20, RR.name, age));
+  // Extend the ray through both rows, then feather its end above the department. The leak is a thinner ray.
+  const endY = 467, endX = beamX(frontPx(front, card), endY), k = leak ? .6 : 1;
+  for (const [width, opacity] of [[49 * k, .19], [24 * k, .32], [7 * k, .8]]) {
+    const light = ctx.createLinearGradient(0, sourceY, 0, endY);
+    light.addColorStop(0, 'rgba(255,235,162,0)');
+    light.addColorStop(.17, 'rgba(255,228,151,' + opacity + ')');
+    light.addColorStop(.78, 'rgba(255,208,97,' + opacity + ')');
+    light.addColorStop(1, 'rgba(255,221,142,0)');
+    ctx.fillStyle = light; ctx.beginPath(); ctx.moveTo(sourceX, sourceY);
+    ctx.lineTo(endX + width, endY); ctx.lineTo(endX - width, endY); ctx.fill();
   }
   ctx.restore();
 }
@@ -430,48 +438,95 @@ function grain(ctx, age) {
   });
   ctx.restore();
 }
-// The crow: soft, tapering waves of sound rolling from the beak toward the sun, blurred at the edges; the first
-// crow's are few and die out halfway, the second's are many and reach the sun.
-function crowWaves(ctx, age, beak) {
-  const dir = Math.atan2(SUN_NAME.y - beak.y, SUN_NAME.x - beak.x);
-  ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.lineCap = 'round';
-  for (const [t0, n, reach, strength] of [[RR.crow1, 3, 260, .55], [RR.crow2, 7, 620, 1]]) {
-    for (let i = 0; i < n; i++) {
-      const t = age - t0 - i * .09, life = .5 + .15 * strength; if (t < 0 || t > life) continue;
-      const q = t / life, r = 18 + reach * easeOut(q), fade = (1 - q) ** 1.5 * strength;
-      // each wave: a wide faint band, a middle band and a bright core, each a little shorter, so the ends taper
-      for (const [wide, span, a] of [[14, .62, .08], [7, .52, .18], [2.5, .4, .5]]) {
-        ctx.beginPath(); ctx.arc(beak.x, beak.y, r, dir - span, dir + span);
-        ctx.strokeStyle = `rgba(255,240,205,${a * fade})`; ctx.lineWidth = wide * (1 - .5 * q) + 1; ctx.stroke();
-      }
+// Follow the beak with short, curling puffs. Air reverses direction during the intake.
+function drawBreath(ctx, age, beak) {
+  const inhale = age >= RR.windup && age < RR.crow2;
+  const strong = age >= RR.crow2;
+  const start = strong ? RR.crow2 : inhale ? RR.windup : RR.crow1;
+  const duration = strong ? RR.sunrise - RR.crow2 + .24 : inhale ? RR.crow2 - RR.windup : .43;
+  const phase = (age - start) / duration;
+  if (phase <= 0 || phase >= 1) return;
+  const reach = strong ? beak.x - SUN.x : inhale ? 109 : 118;
+  const lift = strong ? beak.y - 138 : inhale ? 35 : 14;
+  ctx.save(); ctx.translate(beak.x, beak.y); ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  const color = ctx.createLinearGradient(0, 0, -reach, -lift);
+  color.addColorStop(0, '#b47839'); color.addColorStop(.34, '#ffe6a2');
+  color.addColorStop(.68, '#d79c50'); color.addColorStop(1, '#ffe8b4');
+  const strands = strong ? 3 : 2;
+  for (let i = 0; i < strands; i++) {
+    const delay = i * .075;
+    const t = clamp01((phase - delay) / (1 - delay));
+    const front = smooth(0, strong ? .86 : .79, t);
+    const tail = smooth(strong ? .42 : .25, 1, t);
+    if (front <= tail) continue;
+    ctx.globalAlpha = (strong ? .89 : .68) * smooth(0, .1, t) * (1 - smooth(.75, 1, t));
+    ctx.beginPath();
+    for (let j = 0; j <= 28; j++) {
+      const u = tail + (front - tail) * j / 28, q = inhale ? 1 - u : u;
+      const spread = Math.sin(Math.PI * q);
+      const wave = Math.sin(q * (strong ? 13 : 7) - 5 * phase + 1.9 * i);
+      const y = -lift * q + spread * ((strong ? -34 : 2) + (i - .8) * 13 + wave * (strong ? 12 : 7));
+      if (j) ctx.lineTo(-reach * q, y); else ctx.moveTo(-reach * q, y);
     }
+    ctx.strokeStyle = color; ctx.lineWidth = strong ? 4.2 : 2.8; ctx.stroke();
+    ctx.strokeStyle = 'rgba(255,252,219,.94)'; ctx.lineWidth = strong ? 1.8 : 1.2; ctx.stroke();
   }
   ctx.restore();
 }
 function drawHead(ctx, p) {
-  ctx.save(); ctx.translate(PIVOT.x, PIVOT.y); ctx.rotate(p.rot); ctx.scale(p.s, p.s); ctx.translate(-PIVOT.x, -PIVOT.y);
+  ctx.save(); ctx.translate(PIVOT.x, PIVOT.y); ctx.rotate(p.rot); ctx.scale(p.sx, p.sy); ctx.translate(-PIVOT.x, -PIVOT.y);
   ctx.drawImage(headSprite, HBOX.x, HBOX.y, HBOX.w, HBOX.h);
   ctx.restore();
 }
-// Behind the card: the sun once it has been blown away, coming down behind the clouds into its place; its glow
-// fades as the artwork's own sun takes over.
+// The sun's centre over the reveal. It waits fully behind the clouds. The weak first crow lifts it just enough for
+// its crown to show over the cloud tops; it strains there for a moment, then slips back out of sight. The strong
+// crow raises it all the way to where the artwork paints it, and its light then writes the winner's name.
+const SUN_PEEK = { up: RR.crow1 + .09, top: RR.crow1 + .55, hold: RR.crow1 + .85, gone: RR.look + .2 };
+function sunY(age) {
+  const up = smooth(SUN_PEEK.up, SUN_PEEK.top, age), fall = smooth(SUN_PEEK.hold, SUN_PEEK.gone, age);
+  // A small shudder while it hangs at the top: the push is not enough.
+  const strain = up * (1 - fall) * 3 * Math.sin((age - SUN_PEEK.top) * 31) * smooth(SUN_PEEK.top - .1, SUN_PEEK.top + .1, age);
+  const peek = up * (1 - fall * fall * (3 - 2 * fall));
+  // The strong push: a surge out of the clouds that slows into place.
+  const rise = 1 - (1 - clamp01((age - RR.sunrise) / (RR.high - RR.sunrise))) ** 3;
+  // A touch of overshoot at the end of the climb, settling into place.
+  const settle = 6 * Math.sin(Math.PI * smooth(RR.high - .35, RR.calm, age)) * rise;
+  return { y: BURIED - (BURIED - SUN_RY - PEEK) * peek + strain - (BURIED - SUN.y) * rise - settle, rise };
+}
+let disc;
+const DISC_K = 2;
+function drawSun(ctx, width, height, age) {
+  const { y, rise } = sunY(age);
+  if (y - SUN_RY >= SKY) return;
+  const hw = SUN.r + 2, hh = SUN_RY + 2;
+  if (!disc) {
+    disc = document.createElement('canvas'); disc.width = Math.ceil(hw * 2 * DISC_K); disc.height = Math.ceil(hh * 2 * DISC_K);
+    const paint = disc.getContext('2d'); paint.scale(DISC_K, DISC_K);
+    sunDisc(paint, { ...SUN, x: hw, y: hh, blaze: .9 });
+  }
+  ctx.save(); ctx.scale(width / W, height / H);
+  // Only the sky above the solid cloud line, never over the lettering's quiet core (the card is drawn under the
+  // sun when it is painted in the foreground pass).
+  ctx.beginPath(); ctx.rect(0, 0, W, SKY); ctx.clip();
+  ctx.beginPath(); ctx.rect(0, 0, W, H);
+  ctx.roundRect(CORE.x - CORE.hx - 20, CORE.y - CORE.hy - 20, (CORE.hx + 20) * 2, (CORE.hy + 20) * 2, CORE.r + 20);
+  ctx.clip('evenodd');
+  if (rise > 0) {
+    ctx.save(); ctx.translate(SUN.x, y); ctx.scale(1, SUN.sy);
+    const glow = ctx.createRadialGradient(0, 0, SUN.r - 2, 0, 0, SUN.r + 26);
+    glow.addColorStop(0, 'rgba(255,190,100,' + (.45 * rise) + ')');
+    glow.addColorStop(1, 'rgba(255,182,78,0)');
+    ctx.fillStyle = glow; ctx.beginPath(); ctx.arc(0, 0, SUN.r + 26, 0, TAU); ctx.fill(); ctx.restore();
+  }
+  ctx.drawImage(disc, SUN.x - hw, y - hh, hw * 2, hh * 2); ctx.restore();
+}
+
 export function roosterBackground(ctx, time, width, height, age) {
   if (age === undefined || age >= RR.calm || !liveArt()) return;
-  const s = sunState(age, time);
-  if (!s.behind) return;
-  ctx.save(); ctx.scale(width / W, height / H); sunGlow(ctx, s, 1 - clamp01((age - RR.land) / (RR.calm - RR.land))); sunDisc(ctx, s); ctx.restore();
+  drawSun(ctx, width, height, age);
 }
-// The camera: in on the rooster while it pecks, a nudge at the first crow, punched back by the second, shaken by the blast.
+
 export function roosterCamera(age) {
-  let z = 1 + .09 * easeInOut((age - 1.2) / (RR.crow2 - 1.2));
-  if (age >= RR.crow2) { const hit = clamp01((age - RR.crow2) / .12), out = easeInOut((age - RR.crow2 - .12) / 1.3); z = 1 + .09 * (1 - hit) - .03 * hit * (1 - out); }
-  let shake = 0;
-  for (const t of RR.pecks) if (age >= t) shake = Math.max(shake, Math.exp(-(age - t) * 14) * .15);
-  for (const [t, k] of [[RR.crow1, .25], [RR.crow2, .85], [RR.blast, .6], [RR.land, .25]]) if (age >= t) shake = Math.max(shake, Math.exp(-(age - t) * 5) * k);
-  return { z, fx: .7, fy: .56, shake };
-}
-// Points the show needs (0..1 of the card): the beak, and where the sun is.
-export function roosterPoints(age, time) {
-  const b = posedPoint(headPose(age, time), BEAK), s = sunState(age, time);
-  return { beak: { x: b.x / W, y: b.y / H }, sun: { x: s.x / W, y: s.y / H } };
+  const lean = .032 * smooth(.8, RR.crow1, age) * (1 - smooth(RR.crow2, RR.sunrise, age));
+  return { z: 1 + lean, fx: .75, fy: .56, shake: 0 };
 }

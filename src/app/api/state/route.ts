@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { load, save, setMode, showState, stateTag, withLock } from '@/lib/store';
-import type { Person, Settings, State } from '@/lib/types';
-import { EFFECT_LABEL, isListMode, isSingleDrawChoice, isTier, isVideoQuality, isWinnerCount } from '@/lib/types';
+import type { CardPlanEntry, Person, Settings, State } from '@/lib/types';
+import { EFFECT_LABEL, isFolkPrint, isListMode, isSingleDrawChoice, isTier, isVideoQuality, isWinnerCount } from '@/lib/types';
 import { departmentKey } from '@/lib/eligibility';
 import { requestUser } from '@/lib/auth';
 import { audit } from '@/lib/db';
@@ -68,8 +68,11 @@ export async function PUT(req: Request) {
     body.settings.effectPlan = plan.slice(0, end);
   }
   if (body.settings?.cardPlan !== undefined) {
-    const plan = body.settings.cardPlan;
-    if (!Array.isArray(plan) || plan.length > 500 || plan.some((c) => c !== '' && !isTier(c))) {
+    // Rounds saved with the Linh Xà card or the Múa lân print, both since removed, fall back to the default.
+    const plan: unknown = Array.isArray(body.settings.cardPlan)
+      ? body.settings.cardPlan.map((c: unknown) => c === 'snake' || c === 'mua-lan' ? '' : c)
+      : body.settings.cardPlan;
+    if (!isCardPlan(plan)) {
       return NextResponse.json({ error: 'Thẻ của các lượt không hợp lệ.' }, { status: 400 });
     }
     let end = plan.length;
@@ -90,7 +93,6 @@ export async function PUT(req: Request) {
   }
   if (body.settings) {
     s.settings = { ...s.settings, ...body.settings };
-    if (body.settings.rewardDescription !== undefined) s.settings.rewardDescription = String(body.settings.rewardDescription).trim().slice(0, 240);
   }
   await audit(requestUser(req), 'state:update', {
     list: s.mode,
@@ -100,4 +102,8 @@ export async function PUT(req: Request) {
   });
   return NextResponse.json(await save(s));
   });
+}
+
+function isCardPlan(plan: unknown): plan is CardPlanEntry[] {
+  return Array.isArray(plan) && plan.length <= 500 && plan.every((c) => c === '' || isTier(c) || isFolkPrint(c));
 }

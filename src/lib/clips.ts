@@ -79,6 +79,8 @@ export async function downloadPackage(q: VideoQuality, onProgress: (done: number
   }
 }
 
-export async function clearPackage() {
-  if (hasCache()) await caches.delete(CACHE);
+export async function clearPackage(q: VideoQuality) {
+  if (!hasCache()) return;
+  const cache = await caches.open(CACHE);
+  await Promise.all(clipFiles(q).map((file) => cache.delete(clipUrl(file))));
 }
