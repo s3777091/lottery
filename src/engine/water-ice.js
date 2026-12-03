@@ -6,8 +6,9 @@ const clamp = value => Math.max(0, Math.min(1, value));
 const smooth = value => { const t = clamp(value); return t * t * (3 - 2 * t); };
 const seed = n => { const v = Math.sin(n * 127.1 + 31.7) * 43758.5453; return v - Math.floor(v); };
 
-// rise: the name's first letter surfaces alone; rest: the other letters follow one by one, all up by name.
-export const WATER_REVEAL = { freeze: 1.10, frozen: 1.96, hits: [2.28, 2.91], shatter: 3.78, rise: 4.02, rest: 4.80, name: 6.10, calm: 6.40 };
+// rise: the first letter of the name starts to surface. The card spells the first name out from there, so when the
+// name has landed depends on it (waterReveal in water-card.js); name and calm are for a card built without the name.
+export const WATER_REVEAL = { freeze: 1.10, frozen: 1.96, hits: [2.28, 2.91], shatter: 3.78, rise: 4.02, name: 6.10, calm: 6.40 };
 const beats = [...WATER_REVEAL.hits, WATER_REVEAL.shatter];
 
 // Adjacent plates use the same kink in their common edge, in either traversal direction.

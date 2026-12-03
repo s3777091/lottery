@@ -4,15 +4,21 @@ import { useCallback, useEffect, useRef, useState, type CSSProperties } from 're
 import { flushSync } from 'react-dom';
 import Link from 'next/link';
 import { ArrowRightIcon, GearIcon, SpeakerLoudIcon, SpeakerOffIcon, EnterFullScreenIcon, ExitFullScreenIcon } from '@radix-ui/react-icons';
-import type { DrawPlan, EffectId, ShowState, VideoQuality, Winner } from '@/lib/types';
+import type { DrawPlan, EffectId, Replacement, RevealTiming, ShowState, VideoQuality, Winner } from '@/lib/types';
 import { EFFECT_IDS, SINGLE_DRAW_CHOICES, plannedEffect, plannedWinnerCount, usesFolkPrint } from '@/lib/types';
 import { loadWinnerCardAssets } from '@/engine/winner-card';
 import { loadCanvasFonts } from '@/engine/fonts';
 import { ASSET_V, clipUrl, downloadClip, storedClip } from '@/lib/clips';
 import { preloadBrand } from '@/lib/brand';
 import { QUALITY_KEY, machineQuality } from '@/lib/quality';
+import { applyScreen, fitScreen, overlayWidth } from '@/lib/screen';
 import { printUrl } from './folk-scene';
 import { GroupResults } from './group-results';
+import { ScreenCheck } from './screen-check';
+import { playFolkSound } from './folk-sound';
+
+// the sounds of an absent winner's card burning and the replacement's fireworks
+const CUE_VOLUME = { burn: 0.78, launch: 0.55, burst: 0.7 } as const;
 
 type Phase = 'idle' | 'loading' | 'playing' | 'print' | 'result';
 type Pick = EffectId | 'random' | null;
@@ -20,10 +26,12 @@ type EffectData = { id: EffectId; video: string; vortex: number; moon: number; d
 type Playback = { clipAbort: AbortController; video?: HTMLVideoElement; finishClip?: () => void; hasPrint?: boolean };
 type OverlayApi = {
   resize(w: number, h: number, renderWidth?: number): void;
-  setup(d: EffectData, p: DrawPlan, title: string, hideWinnerName?: boolean): void;
+  setup(d: EffectData, p: DrawPlan, title: string): void;
+  setTiming(timing: RevealTiming | undefined): void;
   start(video: HTMLVideoElement, onReveal: (needsWinnerList: boolean) => void, onClipEnd: () => void): void;
   skipTo(time: number): void;
   replayWaterAt(clientX: number, clientY: number): void;
+  replaceWinner(p: DrawPlan, onReveal: (needsWinnerList: boolean) => void, cue: (name: 'burn' | 'launch' | 'burst') => void): boolean;
   clear(): void;
   destroy(): void;
   perfStart(meta: Record<string, unknown>): void;
@@ -109,6 +117,7 @@ export default function LotteryPage() {
   const phaseRef = useRef<Phase>('idle');
   const playback = useRef<Playback | null>(null);
   const absentPending = useRef(false);
+  const flagRound = useRef<{ time: number; mode: ShowState['mode'] } | null>(null);
 
   const [show, setShow] = useState<ShowState | null>(null);
   const [phase, setPhaseState] = useState<Phase>('idle');
@@ -122,6 +131,7 @@ export default function LotteryPage() {
   const [active, setActive] = useState<EffectId>('effect1-female');
   const [toast, setToast] = useState('');
   const [muted, setMuted] = useState(false);
+  const mutedRef = useRef(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   useEffect(() => {
     const sync = () => setIsFullscreen(Boolean(document.fullscreenElement));
@@ -180,13 +190,18 @@ export default function LotteryPage() {
     const fit = () => {
       const el = stageRef.current;
       if (!el) return;
-      const vw = window.innerWidth, vh = window.innerHeight;
-      const w = Math.min(vw, (vh * 16) / 9), h = (w * 9) / 16;
+      // Laid out for the real screen's shape (lib/screen.ts): the 16:9 stage letterboxes on any other shape, and on
+      // a wall whose processor stretches the picture the whole show is squeezed back so nothing comes out distorted.
+      const screen = fitScreen(window.innerWidth, window.innerHeight);
+      if (el.parentElement) applyScreen(el.parentElement, screen);
+      const w = screen.stageW, h = screen.stageH;
       el.style.width = `${w}px`;
       el.style.height = `${h}px`;
-      // the sparks and cards are soft glows: 1920 px is plenty, and a 2560 px canvas over a 2K clip
-      // 60 times a second is more than many show machines can fill
-      overlay.current?.resize(w, h, 1920);
+      // The overlay (columns, winner card, name) follows the screen's own pixels, up to the clip it covers: a big
+      // screen shows the card and the name as sharp as the clip around them, a 1080p screen keeps a 1920 px canvas.
+      // A machine that plays the 1080p package (a weak one) stays at 1920, the screen measurement (key C) lowers it
+      // for a slow machine, and one that still cannot keep up drops by itself during the show (Overlay.adapt).
+      overlay.current?.resize(w, h, overlayWidth(qualityRef.current));
     };
     import('@/engine/overlay').then(({ Overlay }) => {
       if (!alive || !canvasRef.current) return;
@@ -219,10 +234,11 @@ export default function LotteryPage() {
     if (refreshPending.current) return refreshPending.current;
     refreshPending.current = (async () => {
       try {
-        const r = await fetch('/api/state?view=show', { cache: 'no-cache' });
+        const flag = flagRound.current;
+        const r = await fetch('/api/state?view=show' + (flag ? `&flag=${flag.time}` : ''), { cache: 'no-cache' });
         if (!r.ok) return null;
         const s = await r.json() as ShowState;
-        setShow((previous) => previous?.version === s.version && previous.drawCount === s.drawCount ? previous : s);
+        setShow((previous) => previous?.version === s.version && previous.drawCount === s.drawCount && previous.flag?.time === s.flag?.time ? previous : s);
         return s;
       } catch {
         return null;
@@ -307,6 +323,7 @@ export default function LotteryPage() {
       return;
     }
     setActive(p.effect);
+    flagRound.current = p.winners.length > 1 && show ? { time: p.winners[0].time, mode: show.mode } : null;
     setPlan(p);
     void refresh();
     run.hasPrint = usesFolkPrint(p.winners.length);
@@ -335,7 +352,8 @@ export default function LotteryPage() {
       const src = blob ? URL.createObjectURL(blob) : clipUrl(file);
       flushSync(() => { setActive(p.effect); setPlayingSrc(src); });
       traceMark(`ready:${video.readyState}`);
-      engine.setup(data, p, show?.settings.title || '', Boolean(show?.settings.hideWinnerName));
+      engine.setTiming(show?.settings.revealTiming);
+      engine.setup(data, p, show?.settings.title || '');
       traceMark('setup');
       video.currentTime = 0;
       video.muted = muted;
@@ -385,6 +403,7 @@ export default function LotteryPage() {
     sendPerf(overlay.current);
     overlay.current?.clear();
     setPlayingSrc(null);
+    flagRound.current = null;
     setPlan(null);
     setRevealed(false);
     setEffectFailed(false);
@@ -424,27 +443,63 @@ export default function LotteryPage() {
     if (d) overlay.current?.skipTo(d.vortex - 0.6);
   }, [plan, finishPrint]);
 
-  const absent = async (winner: Winner) => {
-    if (!plan || phaseRef.current !== 'result' || absentPending.current || absentIds.includes(winner.drawId)) return;
+  const lockGroup = useCallback((busy: boolean) => { absentPending.current = busy; }, []);
+  const replaceOnFlag = async (winner: Winner): Promise<Replacement | null> => {
+    try {
+      const response = await fetch('/api/action', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ type: 'replaceAbsent', drawId: winner.drawId, personId: winner.personId }) });
+      if (!response.ok) throw new Error();
+      const result: Replacement = await response.json();
+      void refresh();
+      return result;
+    } catch {
+      flash('Không lấy được kết quả thay thế. Vui lòng thử lại.');
+      return null;
+    }
+  };
+
+  // A one-person round: the absent winner's card burns away and fireworks bring the card of the replacement, drawn by
+  // the server for the same round, prize and card on the current department odds (the round number does not move on).
+  const replaceCard = async (winner: Winner) => {
+    if (!plan || phaseRef.current !== 'result' || absentPending.current) return;
     absentPending.current = true;
     setMarkingAbsent(true);
-    try {
-      const response = await fetch('/api/action', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'absent', drawId: winner.drawId }) });
-      if (!response.ok) throw new Error('Unable to mark winner absent');
-    } catch {
-      flash('Không lưu được trạng thái vắng mặt. Vui lòng thử lại.');
-      return;
-    } finally {
-      absentPending.current = false;
-      setMarkingAbsent(false);
-    }
-    setAbsentIds((ids) => [...ids, winner.drawId]);
-    if (plan.winners.length === 1) {
-      flash(`${winner.name} vắng mặt, hãy quay người tiếp theo.`);
+    const release = () => { absentPending.current = false; setMarkingAbsent(false); };
+    const result = await replaceOnFlag(winner);
+    if (!result) { release(); return; }
+    const sub = result.winner;
+    if (!sub || sub.personId === winner.personId) {
+      release();
+      flash(`${winner.name} vắng mặt. Không còn người nào đủ điều kiện để quay.`);
       next();
-    } else {
-      void refresh();
+      return;
     }
+    const nextPlan: DrawPlan = { ...plan, drawId: sub.drawId, winners: [sub],
+      winner: { id: sub.personId, name: sub.name, englishName: sub.englishName, department: sub.department } };
+    setPlan(nextPlan);
+    let settled = false, guard = 0;
+    const done = (needsWinnerList: boolean) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(guard);
+      release();
+      // the frames stalled while the new card came: show the name in the list instead
+      if (needsWinnerList) { overlay.current?.clear(); setEffectFailed(true); }
+      reveal();
+    };
+    const cue = (name: 'burn' | 'launch' | 'burst') => {
+      if (!mutedRef.current) playFolkSound(name, CUE_VOLUME[name]);
+    };
+    if (showWinnerList || !overlay.current?.replaceWinner(nextPlan, done, cue)) {
+      // no card on screen (the list is shown instead): the list shows the new name
+      release();
+      setEffectFailed(true);
+      flash(`${winner.name} vắng mặt, ${sub.name} nhận giải thay.`);
+      return;
+    }
+    // the buttons come back once the new name is on the card
+    setRevealed(false);
+    guard = window.setTimeout(() => done(true), 30000);
   };
 
   const fullscreen = () => {
@@ -470,6 +525,7 @@ export default function LotteryPage() {
   }, [spin, next, skip, choose]);
 
   useEffect(() => {
+    mutedRef.current = muted;
     Object.values(videoRefs.current).forEach((v) => { if (v) v.muted = muted; });
   }, [muted]);
 
@@ -534,15 +590,15 @@ export default function LotteryPage() {
         {plan && revealed && !showWinnerList && (
           <div className="result-bar">
             <button className="btn gold" disabled={markingAbsent} onClick={next}>Quay tiếp</button>
-            <button className="btn gold" disabled={markingAbsent} onClick={() => absent(plan.winners[0])}>Vắng mặt</button>
+            <button className="btn gold" disabled={markingAbsent} onClick={() => replaceCard(plan.winners[0])}>Vắng mặt</button>
           </div>
         )}
       </div>
 
       {plan && groupDraw && phase !== 'idle' &&
-        <GroupResults key={plan.drawId} plan={plan} absentIds={absentIds} pending={markingAbsent}
-          onAbsent={absent} onNext={next} printPhase={phase === 'result' ? 'result' : phase === 'print' ? 'print' : 'preload'} onPrintEnd={finishPrint}
-          muted={muted} />}
+        <GroupResults key={plan.drawId} plan={plan} flag={show && show.mode === flagRound.current?.mode ? show.flag : undefined} onReplace={replaceOnFlag} onBusyChange={lockGroup}
+          onNext={next} printPhase={phase === 'result' ? 'result' : phase === 'print' ? 'print' : 'preload'} onPrintEnd={finishPrint}
+          muted={muted} timing={show?.settings.revealTiming} seal={show?.settings.groupSeal !== false} />}
 
       {plan && revealed && !groupDraw && effectFailed && (
         <section className="batch-result" aria-labelledby="batch-result-title">
@@ -569,7 +625,7 @@ export default function LotteryPage() {
                   </span>
                 </div>
                 {isAbsent ? <span className="batch-winner-absent">Đã báo vắng</span> :
-                  <button type="button" className="btn ghost small batch-winner-action" aria-label={`Báo vắng ${winner.name}`} disabled={markingAbsent} onClick={() => absent(winner)}>Vắng mặt</button>}
+                  <button type="button" className="btn ghost small batch-winner-action" aria-label={`Báo vắng ${winner.name}`} disabled={markingAbsent} onClick={() => replaceCard(winner)}>Vắng mặt</button>}
               </li>;
             })}
           </ol>
@@ -595,6 +651,7 @@ export default function LotteryPage() {
         </Link>
       </div>
       {toast && <div className="toast">{toast}</div>}
+      <ScreenCheck />
     </div>
   );
 }

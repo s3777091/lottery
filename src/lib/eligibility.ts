@@ -1,8 +1,10 @@
-import type { Person, State } from './types';
+import type { Person, State, Winner } from './types';
+
+type DrawPool = Pick<State, 'people' | 'winners' | 'excluded'> & { settings: Pick<State['settings'], 'departmentWeights'> };
 
 export const departmentKey = (value: string) => value.trim().replace(/\s+/g, ' ').normalize('NFC').toLocaleLowerCase('vi');
 
-export function departmentWinnerCounts(s: State): Map<string, number> {
+export function departmentWinnerCounts(s: DrawPool): Map<string, number> {
   const counts = new Map<string, number>();
   for (const w of s.winners) {
     const key = departmentKey(w.department || s.people.find((p) => p.id === w.personId)?.department || '');
@@ -11,7 +13,7 @@ export function departmentWinnerCounts(s: State): Map<string, number> {
   return counts;
 }
 
-export function eligiblePeople(s: State): Person[] {
+export function eligiblePeople(s: DrawPool): Person[] {
   const excluded = new Set([...s.excluded, ...s.winners.map((w) => w.personId)]);
   return s.people.filter((p) => !excluded.has(p.id));
 }
@@ -59,7 +61,7 @@ export function rebalanceDepartment(chances: ReturnType<typeof departmentChances
   return result;
 }
 
-export function departmentChances(s: State) {
+export function departmentChances(s: DrawPool) {
   const pool = eligiblePeople(s);
   const counts = departmentWinnerCounts(s);
   const groups = new Map<string, { key: string; name: string; eligible: number; wonCount: number; percent: number }>();
@@ -102,7 +104,7 @@ export function selectDepartment(chances: ReturnType<typeof departmentChances>, 
 }
 
 /** The complete selection used by the server, testable without writing draw results. */
-export function selectWinner(s: State, randomInt: (max: number) => number) {
+export function selectWinner(s: DrawPool, randomInt: (max: number) => number) {
   const pool = eligiblePeople(s);
   if (!pool.length) return null;
   const chances = departmentChances(s);
@@ -113,4 +115,50 @@ export function selectWinner(s: State, randomInt: (max: number) => number) {
   const index = randomInt(people.length);
   if (!Number.isInteger(index) || index < 0 || index >= people.length) throw new Error('Invalid person selection');
   return { winner: people[index], pool, chances };
+}
+
+/** Release one prize and draw again using the remaining eligible people and current department odds. */
+export function selectReplacement<T extends DrawPool>(s: T, previous: Winner, randomInt: (max: number) => number) {
+  const next = { ...s, excluded: [...s.excluded, previous.personId], winners: s.winners.filter(w => w.drawId !== previous.drawId) };
+  const selection = selectWinner(next, randomInt);
+  const names: string[] = [];
+  let winner: Winner | null = null;
+  if (selection) {
+    const person = selection.winner;
+    winner = { ...previous, personId: person.id, name: person.name, englishName: person.englishName, department: person.department };
+    next.winners = s.winners.map(w => w.drawId === previous.drawId ? winner! : w);
+    // The reel's names come after the pick, so they never change who wins.
+    names.push(...reelNames(next, winner, randomInt));
+  }
+  return { next, result: { winner, names } };
+}
+
+// How many names the board's reel spins through, and the fewest it should show
+export const REEL_NAMES = 24;
+const REEL_MIN = 6;
+
+/**
+ * The names the group board's reel spins through before it stops on a replacement: people of the winner's department
+ * who can still win (no one who has won, no one reported absent), shuffled. When that department has almost no one left
+ * the reel is topped up from the other departments' eligible people. Display only: the winner is already chosen.
+ * s: the state with the winner already in place (so they and every other winner are out of the pool).
+ */
+export function reelNames(s: DrawPool, winner: Pick<Winner, 'personId' | 'department' | 'englishName' | 'name'>, randomInt: (max: number) => number): string[] {
+  const pool = eligiblePeople(s).filter(p => p.id !== winner.personId);
+  const key = departmentKey(winner.department || '');
+  const pick = (people: Person[], count: number) => {
+    const left = people.slice(), out: Person[] = [];
+    while (left.length && out.length < count) {
+      const i = randomInt(left.length);
+      out.push(left[i]);
+      left[i] = left[left.length - 1];
+      left.pop();
+    }
+    return out;
+  };
+  let people = pick(pool.filter(p => departmentKey(p.department) === key), REEL_NAMES);
+  if (people.length < REEL_MIN) people = people.concat(pick(pool.filter(p => departmentKey(p.department) !== key), REEL_MIN - people.length));
+  const label = (p: Pick<Person, 'englishName' | 'name'>) => p.englishName?.trim() || p.name;
+  const own = label(winner);
+  return people.map(label).filter(name => name && name !== own);
 }

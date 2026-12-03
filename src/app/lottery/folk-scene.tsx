@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import type { EffectId, FolkPrint } from '@/lib/types';
 import { brandUrl } from '@/lib/brand';
+import { ImperialSeal } from './imperial-seal';
 import styles from './folk.module.css';
 
 // v2: the source photo's logo is painted out of the paper margin.
@@ -43,6 +44,8 @@ const FILM_LIMIT_MS = 20000;
 
 type Props = {
   art: FolkPrint; effect: EffectId; phase: PrintPhase; muted?: boolean; onFinish: () => void; children: ReactNode;
+  // every name is on the board: the imperial seal comes down by the foot of the flag
+  sealed?: boolean;
 };
 
 export function FolkScene(props: Props) {
@@ -51,7 +54,7 @@ export function FolkScene(props: Props) {
 }
 
 /* ---------- after Pháo Hoa Đêm Xuân: bridge film → spin film → board on the flag ---------- */
-function FilmScene({ art, phase, muted = false, onFinish, children, film }: Props & { film: FolkFilm }) {
+function FilmScene({ art, phase, muted = false, onFinish, children, film, sealed = false }: Props & { film: FolkFilm }) {
   const bridgeRef = useRef<HTMLVideoElement>(null);
   const spinRef = useRef<HTMLVideoElement>(null);
   const mutedRef = useRef(muted);
@@ -123,6 +126,7 @@ function FilmScene({ art, phase, muted = false, onFinish, children, film }: Prop
           data-on={showing === 'spin' || undefined} aria-hidden="true" />
         {ready && <div className={styles.flagBoard} style={{ backgroundImage: `url(${film.flag})` }}>
           <div className={styles.flagPaper}>{children}</div>
+          {sealed && <ImperialSeal muted={muted} />}
         </div>}
       </div>
     </section>
@@ -130,7 +134,7 @@ function FilmScene({ art, phase, muted = false, onFinish, children, film }: Prop
 }
 
 /* ---------- every other round: the print, the procession, the push-in, then the board ---------- */
-function PrintScene({ art, phase, onFinish, children }: Props) {
+function PrintScene({ art, phase, muted = false, onFinish, children, sealed = false }: Props) {
   const film = useRef<HTMLVideoElement>(null);
   const [stage, setStage] = useState<Stage>('hold');
   const shown: Stage = phase === 'result' ? 'done' : stage;
@@ -172,6 +176,7 @@ function PrintScene({ art, phase, onFinish, children }: Props) {
     <div className={styles.vignette} aria-hidden="true" />
     {opening && <div className={styles.board}>
       <div className={styles.paper} inert={!ready} aria-hidden={!ready}>{children}</div>
+      {ready && sealed && <ImperialSeal muted={muted} />}
     </div>}
     {shown === 'open' && <div className={styles.scrollArt} aria-hidden="true">
       <div className={styles.half}><span>清</span></div>

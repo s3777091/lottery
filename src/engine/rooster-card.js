@@ -1,3 +1,4 @@
+import { brandFile } from '../lib/brand';
 // Approved pearl-and-enamel artwork; lettering stays live for previews and exports.
 // Motion stays where it was asked for: the top clouds, the right-hand wisps and the lower tail drift up and down
 // like floating silk, and the big left flower bobs gently while shedding gold pollen. Everything else is still.
@@ -10,7 +11,7 @@ export function loadRoosterCardAssets() {
     const image = new Image();
     image.onload = () => { set(image); resolve(); };
     image.onerror = () => { pending = undefined; resolve(); };
-    image.src = `/brand/${name}.webp`;
+    brandFile(`/brand/${name}.webp`).then(src => { image.src = src; });
   })));
   return pending;
 }
@@ -482,6 +483,8 @@ function drawHead(ctx, p) {
 // its crown to show over the cloud tops; it strains there for a moment, then slips back out of sight. The strong
 // crow raises it all the way to where the artwork paints it, and its light then writes the winner's name.
 const SUN_PEEK = { up: RR.crow1 + .09, top: RR.crow1 + .55, hold: RR.crow1 + .85, gone: RR.look + .2 };
+// The stretches the admin can retime: the sun's first, failed peek and the sunrise that uncovers the name.
+export const ROOSTER_PEEK = { from: SUN_PEEK.up, to: SUN_PEEK.gone }, ROOSTER_SUNRISE = { from: RR.sunrise, to: RR.name };
 function sunY(age) {
   const up = smooth(SUN_PEEK.up, SUN_PEEK.top, age), fall = smooth(SUN_PEEK.hold, SUN_PEEK.gone, age);
   // A small shudder while it hangs at the top: the push is not enough.

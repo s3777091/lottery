@@ -1,10 +1,12 @@
-import { loadRoosterCardAssets, roosterWinnerCard, roosterForeground, roosterBackground, ROOSTER_REVEAL, roosterCamera, roosterFront, roosterNameSweep } from './rooster-card';
+import { loadRoosterCardAssets, roosterWinnerCard, roosterForeground, roosterBackground, ROOSTER_REVEAL, roosterCamera, roosterFront, roosterNameSweep, ROOSTER_PEEK, ROOSTER_SUNRISE } from './rooster-card';
 export { ROOSTER_REVEAL } from './rooster-card';
-export { createRevealSound } from './reveal-sound';
-import { loadTigerCardAssets, tigerWinnerCard, tigerEffect, TIGER_REVEAL, tigerFront, tigerCamera } from './tiger-card';
+import { createRevealSound, SHOTS } from './reveal-sound';
+export { createRevealSound };
+import { loadTigerCardAssets, tigerWinnerCard, tigerEffect, TIGER_REVEAL, tigerFront, tigerCamera, TIGER_FIRE_FADE } from './tiger-card';
+import { makeWarp } from './timing';
 export { TIGER_REVEAL, tigerFront, tigerFlame, tigerMouth, tigerRoarStrength, tigerCamera } from './tiger-card';
 export { WATER_REVEAL, waterCamera } from './water-card';
-import { loadWaterCardAssets, waterWinnerCard, waterForeground, WATER_REVEAL, waterCamera } from './water-card';
+import { loadWaterCardAssets, waterWinnerCard, waterForeground, WATER_REVEAL, waterCamera, waterReveal } from './water-card';
 // Shared collectible-card artwork for the projector and preview.
 export const CARD_STYLES = {
   rooster: { label: 'Ngọc Kê', edition: 'DAWN ROOSTER', rarity: 'CELESTIAL', base: '#f5f0df', edge: '#78c5bb', light: '#ffffff', rank: 9 },
@@ -21,6 +23,44 @@ export const LIVE_REVEALS = {
   water: { name: WATER_REVEAL.name, end: WATER_REVEAL.calm + .5, front: age => age >= WATER_REVEAL.name ? 1 : 0, camera: waterCamera },
   rooster: { name: ROOSTER_REVEAL.name, end: ROOSTER_REVEAL.calm + .6, front: roosterFront, camera: roosterCamera },
 };
+// The stretches of each card's reveal the admin can retime (Settings.revealTiming): [from, to] on the card's clock.
+// The water's ends where its name has landed, which depends on the name (null: taken from the card as built).
+export const TIMING_STRETCHES = {
+  'water.name': { tier: 'water', from: WATER_REVEAL.rise, to: null },
+  'tiger.fire': { tier: 'tiger', ...TIGER_FIRE_FADE },
+  'rooster.peek': { tier: 'rooster', ...ROOSTER_PEEK },
+  'rooster.sun': { tier: 'rooster', ...ROOSTER_SUNRISE },
+};
+// A LIVE_REVEALS entry for the card as built (`card`: its full render, with the name): the water spells the first
+// name out, so its timing depends on the name. sound(): the reveal's sound, with the card's own shots.
+// timing: Settings.revealTiming. When it retimes a stretch of this card, clock(real) turns seconds since the card
+// arrived into the card's own clock and speed(real) says how fast that runs; name and end stay on the card's clock,
+// realName and realEnd are the same moments in real seconds.
+export function liveReveal(tier,card,timing){
+ const live=LIVE_REVEALS[tier];
+ if(!live)return null;
+ const water=tier==='water'?waterReveal(card):null;
+ const name=water?water.name:live.name,end=water?water.calm+.5:live.end;
+ const segments=[];
+ for(const [key,st] of Object.entries(TIMING_STRETCHES)){
+   const set=timing?.[key];
+   if(st.tier!==tier||!set)continue;
+   const a=st.from,b=st.to??name;
+   segments.push({a,b,d:set.seconds??b-a,curve:set.curve});
+ }
+ const warp=makeWarp(segments);
+ const toReal=e=>warp?warp.toReal(e):e;
+ const timed={...live,name,end,realName:toReal(name),realEnd:toReal(end),
+   clock:r=>warp?warp.toEngine(r):r,speed:r=>warp?warp.speed(r):1};
+ if(!water)return {...timed,sound:()=>createRevealSound(tier)};
+ // a plink as each letter surfaces; in a quick ripple only every so often, or they pile up (in real seconds, so a
+ // retimed name keeps its plinks on its letters)
+ const plinks=[];for(const at of water.letters.map(toReal))if(!plinks.length||at-plinks[plinks.length-1]>=.3)plinks.push(at);
+ // each plink a step higher up a pentatonic scale, so the letters climb into the name's chime
+ const scale=[0,2,4,7,9,12,14];
+ const shots=[...plinks.map((at,i)=>({src:SHOTS.waterLetter,at:at+.1,rate:2**(scale[Math.min(i,scale.length-1)]/12)})),{src:SHOTS.waterName,at:timed.realName-1.3}];
+ return {...timed,front:age=>age>=name?1:0,sound:()=>createRevealSound(tier,shots)};
+}
 let assetPromise;
 export function loadWinnerCardAssets() {
  if(!assetPromise) assetPromise=Promise.all([loadRoosterCardAssets(), loadWaterCardAssets(), loadTigerCardAssets()]);

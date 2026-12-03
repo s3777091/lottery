@@ -4,7 +4,7 @@
  *
  *   FAL_KEY must be set in the environment. Generated takes land in tools/folk-takes/sfx/ (git-ignored).
  *   node tools/ai-card-sounds.cjs gen <tiger|water|rooster|all> [cue ...] [--force]   generate missing takes (ElevenLabs SFX v2)
- *   node tools/ai-card-sounds.cjs mix <tiger|water|rooster|all>                       place the takes → public/brand/sfx-<card>-reveal-v1.wav
+ *   node tools/ai-card-sounds.cjs mix <tiger|water|rooster|all>                       place the takes → public/brand/sfx-<card>-reveal-v<N>.wav
  *
  * A cue lands its sound's onset at `at` (seconds since the card arrived), or with `end`, its sound's tail there
  * (an inhale or a riser that must stop exactly on the hit). `len` caps the sound; it fades out over `fade`.
@@ -28,14 +28,14 @@ function reveal(file, name) {
 const CARDS = {
   // The tiger's eye lights, it fakes a roar and only coughs smoke, holds, draws breath, then roars fire across the
   // card; the fire brands the name on, and the hot metal cools and smokes.
-  tiger: { R: reveal('tiger-card.js', 'TIGER_REVEAL'), length: 10.6, cues: [
+  tiger: { R: reveal('tiger-card.js', 'TIGER_REVEAL'), version: 2, length: 10.6, cues: [
     { id: 'drone', at: () => .05, len: 4.8, fade: .5, gain: .55, prompt: 'Dark ominous cinematic tension drone, deep sub bass rumble slowly swelling louder and louder, menacing, suspenseful, building to a climax' },
     { id: 'growl', at: R => R.turn, len: 1.9, gain: .8, prompt: 'Low menacing tiger growl, deep throaty rumble, close up, quiet and threatening' },
     { id: 'eye', at: R => R.turn + .05, len: 1, gain: .35, prompt: 'Single bright metallic shimmer glint, magical eye lighting up, short sparkle ring' },
     { id: 'snarl', at: R => R.fake, len: .5, gain: .7, prompt: 'Short sharp tiger snarl, mouth opening, quick aggressive hiss' },
-    { id: 'cough', at: R => R.cough, len: 1.4, gain: .85, prompt: 'A beast coughing out a small puff of fire: short sputtering flame burst, pop of smoke, sizzle, fizzles out' },
+    { id: 'cough', at: R => R.cough, len: 1.4, gain: .85, prompt: 'Tiger aborted roar: a big cat\'s short low guttural huff from deep in the chest, rough animal grunt, then a small puff of fire and a hiss of smoke' },
     { id: 'heart', at: R => R.hold + .3, len: .6, gain: .7, prompt: 'Single deep heavy heartbeat thump, cinematic, very low' },
-    { id: 'inhale', at: R => R.windup, end: R => R.roar, len: .58, gain: .85, prompt: 'Huge deep inhale of a giant beast sucking air in sharply before roaring, rising' },
+    { id: 'inhale', at: R => R.windup, end: R => R.roar, len: .58, gain: .85, prompt: 'Big tiger sharply drawing a deep rasping breath through its nose before a roar, big cat snort, animal breathing, rising' },
     { id: 'roar', at: R => R.roar, len: 2.2, gain: 1, prompt: 'Massive ferocious tiger roar, loud, aggressive, terrifying, cinematic, close up' },
     { id: 'blast', at: R => R.roar, len: 2.4, gain: .95, prompt: 'Powerful flamethrower fire blast, dragon breathing a huge jet of roaring flame, intense whoosh of burning fire' },
     { id: 'boom', at: R => R.roar, len: 1.8, gain: .75, prompt: 'Deep cinematic boom impact with sub bass drop, huge hit' },
@@ -45,8 +45,25 @@ const CARDS = {
     { id: 'cool', at: R => R.calm, len: 3, fade: 1.2, gain: .35, prompt: 'Hot metal cooling down, ticking and creaking, soft hiss of smoke' },
   ] },
   // Light streams into the goat's eye, a tear falls and strikes the pond, the water freezes over, two blows crack
-  // the ice, it shatters, and the name's letters surface one by one.
-  water: { R: reveal('water-ice.js', 'WATER_REVEAL'), length: 7.6, cues: [
+  // the ice, it shatters, and the name starts to surface. How long the name takes depends on the first name (it is
+  // spelled out letter by letter), so the track stops there and the rest are shots the card places itself:
+  // a plink for each letter of the first name, and the bubbles that build into the chime as the whole name lands.
+  // v3: a cold drone builds from the first light to the shatter, each blow lands with a thud, crystals rain after the
+  // shatter; each letter is a glass-bell note (the card raises it up a scale), and the name lands on a harp chime.
+  water: { R: reveal('water-ice.js', 'WATER_REVEAL'), version: 3, length: 6.2, shots: {
+    letter: { version: 2, length: 1.4, cues: [
+      { id: 'letter', take: 'bell', at: () => 0, len: 1.3, fade: .5, gain: .6 },
+    ] },
+    name: { version: 2, length: 3.4, cues: [
+      { id: 'letters', at: () => 0, len: 1.3, fade: .3, gain: .4 },
+      { id: 'reveal', take: 'chime', at: () => 1.3, len: 2, fade: .7, gain: .85 },
+    ] },
+  }, cues: [
+    { id: 'cold', at: () => .05, end: R => R.shatter, len: 3.73, swell: 16, gain: .45, prompt: 'Cold dark icy underwater drone, steady sustained eerie low tone, deep and ominous' },
+    ...[0, 1].map(i => ({ id: 'thud', at: R => R.hits[i], len: .8, gain: .6, prompt: 'Single deep heavy sub bass thump impact, short, muffled' })),
+    { id: 'crystals', at: R => R.shatter + .25, len: 2, fade: .8, gain: .35, prompt: 'Shower of tiny ice crystals tinkling and falling, glittering glassy chimes' },
+    { id: 'bell', at: () => NaN, shot: true, len: 1.3, prompt: 'Single soft pure crystal glass bell note, gentle magical water droplet ping, clean, one note' },
+    { id: 'chime', at: () => NaN, shot: true, len: 2, prompt: 'Bright magical crystal chime reveal, shimmering harp glissando up and sparkle with a gentle water splash' },
     { id: 'gather', at: () => .02, len: .9, gain: .45, prompt: 'Magical glistening shimmer of light gathering, ethereal sparkling crystal chimes rising quickly' },
     { id: 'fall', at: () => .72, end: R => R.freeze, len: .38, gain: .4, prompt: 'Single water drop falling through the air, quick soft descending magical whistle' },
     { id: 'drop', at: R => R.freeze, len: 1.1, gain: .85, prompt: 'Single clear water droplet falling into a still pond, resonant plink with a soft echo' },
@@ -59,25 +76,33 @@ const CARDS = {
     { id: 'boom', at: R => R.shatter, len: 1.6, gain: .65, prompt: 'Deep cinematic boom impact with sub bass drop, icy reverb' },
     { id: 'splash', at: R => R.shatter + .3, len: 1.6, fade: .7, gain: .45, prompt: 'Broken ice plates sliding and splashing into water, gentle clinking of ice' },
     { id: 'rise', at: R => R.rise, len: 2.08, fade: .4, gain: .5, prompt: 'Magical underwater bubbles rising up, deep watery shimmer swelling upward' },
-    { id: 'letters', at: R => R.rest, len: 1.3, fade: .3, gain: .45, prompt: 'Soft magical water bubbles popping one after another, gentle rising crystal plinks, building anticipation' },
-    { id: 'reveal', at: R => R.name, len: 1.5, gain: .85, prompt: 'Bright magical crystal chime reveal with a gentle water splash, shimmering sparkle' },
+    // only placed in the shots
+    { id: 'letters', at: () => NaN, shot: true, prompt: 'Soft magical water bubbles popping one after another, gentle rising crystal plinks, building anticipation' },
+    { id: 'reveal', at: () => NaN, shot: true, prompt: 'Bright magical crystal chime reveal with a gentle water splash, shimmering sparkle' },
   ] },
   // The rooster pecks three grains, a weak first crow lifts the sun only to a peek before it slips back, a breath and
   // the full crow raise it; it glints, rises, and its beam writes the name.
-  rooster: { R: reveal('rooster-card.js', 'ROOSTER_REVEAL'), length: 10, cues: [
-    { id: 'dawn', at: () => 0, len: 9.8, fade: 1.2, gain: .22, prompt: 'Quiet early dawn countryside ambience, soft morning breeze, faint distant birds, calm' },
+  // v2: the weak crow cracks and a slide whistle drops the sun; a drum roll and the breath build to a full-length
+  // crow with a gong; birds wake as the sun rises, and the name rings out longer.
+  rooster: { R: reveal('rooster-card.js', 'ROOSTER_REVEAL'), version: 2, length: 11.4, cues: [
+    { id: 'dawn', at: () => 0, len: 9.8, fade: 1.2, gain: .18 },
+    { id: 'flute', at: () => .1, len: 2.8, fade: 1, gain: .32, prompt: 'Solo Vietnamese bamboo flute playing a short gentle airy pentatonic morning phrase, peaceful countryside, soft' },
+    { id: 'hush', at: R => R.dip, end: R => R.crow2, len: 1.62, swell: 18, gain: .4, prompt: 'Warm low cinematic strings drone, steady sustained chord, soft, no melody' },
     ...[0, 1, 2].map(i => ({ id: 'peck', take: 'peck' + (i % 2), at: R => R.pecks[i], len: .3, gain: .75, prompt: 'Single short beak peck on hard ground, tiny dry tap' })),
-    { id: 'crow1', file: 'rooster-crow-short.wav', at: R => R.crow1, len: .38, gain: .8 },
-    { id: 'strain', at: R => R.peek - .3, len: .8, gain: .35, prompt: 'Straining magical shimmer struggling to rise, wobbling tense swell' },
-    { id: 'dip', at: R => R.dip, len: .7, gain: .45, prompt: 'Descending deflating whoosh, a failed rise falling back down, disappointed' },
-    { id: 'inhale', file: 'rooster-inhale.wav', at: R => R.windup, end: R => R.crow2, len: 1, gain: .8 },
-    { id: 'riser', at: R => R.windup - .5, end: R => R.crow2, len: 1.3, gain: .4, prompt: 'Fast cinematic tension riser building up, rising shimmer whoosh' },
-    { id: 'crow2', file: 'rooster-crow-long.wav', at: R => R.crow2, len: 1.1, gain: .95 },
-    { id: 'boom', at: R => R.crow2, len: 1.6, gain: .55, prompt: 'Deep warm cinematic boom impact with sub bass' },
-    { id: 'glint', at: R => R.glint, len: .7, gain: .5, prompt: 'Bright sparkling glint twinkle, a single shining star ping' },
-    { id: 'sunrise', at: R => R.sunrise, len: 2.3, gain: .5, prompt: 'Warm glowing ethereal swell rising, radiant magical sunrise shimmer, no voices' },
-    { id: 'beam', at: R => R.beam, len: 1.4, gain: .55, prompt: 'Radiant light beam sweeping across, warm magical whoosh of light' },
-    { id: 'reveal', at: R => R.name, len: 1.3, gain: .85, prompt: 'Triumphant golden shimmering reveal chime hit, bright bells and sparkles' },
+    { id: 'squawk', at: R => R.crow1, len: .7, fade: .2, gain: .85, prompt: 'A rooster tries to crow but its voice cracks into a short weak croaky squawk, funny, close up' },
+    { id: 'strain', at: R => R.peek - .3, len: .8, gain: .3 },
+    { id: 'slide', at: R => R.dip, len: .65, fade: .2, gain: .5, prompt: 'Comedic slide whistle sliding down, deflating, a failed attempt, cartoon' },
+    { id: 'inhale', file: 'rooster-inhale.wav', at: R => R.windup, end: R => R.crow2, len: 1, gain: .7 },
+    { id: 'roll', at: R => R.windup - .3, end: R => R.crow2, climax: true, fade: .03, len: 1.1, gain: .6, prompt: 'Big barrel drum roll crescendo, starting soft and getting louder and faster until the very end, festival drum, building up' },
+    { id: 'riser', at: R => R.windup - .5, end: R => R.crow2, len: 1.3, gain: .35 },
+    { id: 'crow', at: R => R.crow2, skip: .19, len: 2.1, fade: .5, gain: 1, prompt: 'Loud proud rooster crowing a full long cock-a-doodle-doo at sunrise, powerful and clear, close up, outdoors' },
+    { id: 'boom', at: R => R.crow2, len: 1.6, gain: .5 },
+    { id: 'gong', at: R => R.crow2 + .02, len: 3.4, fade: 1.4, gain: .5, prompt: 'Big bronze Asian gong struck once, deep warm shimmering resonance' },
+    { id: 'glint', at: R => R.glint, len: .7, gain: .5 },
+    { id: 'sunrise', at: R => R.sunrise, len: 2.3, gain: .45 },
+    { id: 'birds', at: R => R.sunrise, len: 4.6, fade: 1.6, gain: .3, prompt: 'Cheerful morning songbirds chirping and singing, bright sunny countryside, no rooster' },
+    { id: 'beam', at: R => R.beam, len: 1.4, gain: .5 },
+    { id: 'ring', at: R => R.name, len: 2.6, fade: 1, gain: 1, prompt: 'Triumphant golden reveal hit: bright bells, cymbal shimmer and a long sparkling magical tail, festive, cinematic' },
   ] },
 };
 
@@ -141,7 +166,18 @@ function bounds(data) {
 function shape(data, cue, R) {
   // A swell aligned by its tail starts quietly on purpose: only trim its end.
   const { start, end } = bounds(data);
-  let take = data.subarray(cue.end ? 0 : start, end);
+  // skip: seconds to drop after the onset (a take that opens with a stray sound before its hit)
+  let take = data.subarray(cue.end ? 0 : start + Math.round((cue.skip ?? 0) * RATE), end);
+  // climax: stop on the take's loudest moment, so a roll aligned by its tail hits hardest on the beat
+  if (cue.climax) {
+    const win = Math.round(RATE * .02);
+    let best = 0, at = 0;
+    for (let i = 0; i + win <= take.length; i += win) {
+      let s = 0; for (let j = i; j < i + win; j++) s += take[j] * take[j];
+      if (s > best) { best = s; at = i + win; }
+    }
+    take = take.subarray(0, at);
+  }
   const len = Math.round((cue.len ?? 30) * RATE);
   // Aligned by its tail: keep the end and lose the start if the take is longer than the gap.
   if (cue.end) {
@@ -153,7 +189,9 @@ function shape(data, cue, R) {
   const fadeIn = Math.round(RATE * (cue.end ? .08 : .004)), fadeOut = Math.round(RATE * (cue.fade ?? .12));
   for (let i = 0; i < take.length; i++) {
     const a = Math.min(1, i / fadeIn), z = Math.min(1, (take.length - i) / fadeOut);
-    out[i] = take[i] * gain * a * Math.sqrt(z);
+    // swell: dB the sound climbs over its length (a steady drone made into a build)
+    const s = cue.swell ? 10 ** (-cue.swell * (1 - i / take.length) / 20) : 1;
+    out[i] = take[i] * gain * a * s * Math.sqrt(z);
   }
   const at = cue.end ? cue.end(R) - out.length / RATE : cue.at(R);
   return { at, data: out };
@@ -195,10 +233,10 @@ async function generate(card, cue) {
   console.log(`${card}/${cue.take || cue.id}: ${path.relative(ROOT, file)}`);
 }
 
-function mix(card) {
-  const { R, length, cues } = CARDS[card];
+function place(card, R, length, cues) {
   const out = new Float64Array(Math.round(length * RATE));
   for (const cue of cues) {
+    if (cue.shot) continue;
     const file = cue.file ? path.join(ROOT, 'public/brand', cue.file) : takeFile(card, cue);
     if (!fs.existsSync(file)) throw Error(`${card}/${cue.id}: missing ${path.relative(ROOT, file)} (run gen first)`);
     const { at, data } = shape(resample(readWav(file)), cue, R);
@@ -206,15 +244,27 @@ function mix(card) {
     for (let i = 0; i < data.length && o + i < out.length; i++) if (o + i >= 0) out[o + i] += data[i];
     console.log(`  ${cue.id.padEnd(8)} ${at.toFixed(2)}s → ${(at + data.length / RATE).toFixed(2)}s`);
   }
-  // Soft-limit the sum, then bring its peak to -1 dBFS.
+  return out;
+}
+function mix(card) {
+  const { R, length, cues, shots = {} } = CARDS[card];
+  const out = place(card, R, length, cues);
+  // Soft-limit the sum, then bring its peak to -1 dBFS. The shots go through the same curve, so they sit at the
+  // track's level.
   let peak = 0; for (const v of out) peak = Math.max(peak, Math.abs(v));
-  const drive = 1.6, norm = Math.tanh(drive), res = new Float32Array(out.length);
-  let p2 = 0;
-  for (let i = 0; i < out.length; i++) { res[i] = Math.tanh(drive * out[i] / peak) / norm; p2 = Math.max(p2, Math.abs(res[i])); }
-  for (let i = 0; i < res.length; i++) res[i] *= .89 / p2;
-  const file = path.join(ROOT, 'public/brand', `sfx-${card}-reveal-v1.wav`);
-  writeWav(file, res);
+  const drive = 1.6, norm = Math.tanh(drive), limit = v => Math.tanh(drive * v / peak) / norm;
+  let p2 = 0; for (const v of out) p2 = Math.max(p2, Math.abs(limit(v)));
+  const finish = data => Float32Array.from(data, v => limit(v) * .89 / p2);
+  const file = path.join(ROOT, 'public/brand', `sfx-${card}-reveal-v${CARDS[card].version ?? 1}.wav`);
+  writeWav(file, finish(out));
   console.log(`${card}: ${path.relative(ROOT, file)} (${length}s)`);
+  for (const [id, shot] of Object.entries(shots)) {
+    // a shot's cues name their take by id, or borrow the track's (take)
+    const cues = shot.cues.map(cue => ({ ...cue, prompt: undefined }));
+    const shotFile = path.join(ROOT, 'public/brand', `sfx-${card}-${id}-v${shot.version ?? 1}.wav`);
+    writeWav(shotFile, finish(place(card, R, shot.length, cues)));
+    console.log(`${card}/${id}: ${path.relative(ROOT, shotFile)} (${shot.length}s)`);
+  }
 }
 
 const args = process.argv.slice(2), force = args.includes('--force');

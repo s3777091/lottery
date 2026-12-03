@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { load, save, setMode, showState, stateTag, withLock } from '@/lib/store';
-import type { CardPlanEntry, Person, Settings, State } from '@/lib/types';
-import { EFFECT_LABEL, isFolkPrint, isListMode, isSingleDrawChoice, isTier, isVideoQuality, isWinnerCount } from '@/lib/types';
+import type { CardPlanEntry, Person, RevealTiming, Settings, State, TimingKey } from '@/lib/types';
+import { EFFECT_LABEL, TIMING_KEYS, TIMING_MAX, TIMING_MIN, isTimingCurve, isFolkPrint,isListMode, isSingleDrawChoice, isTier, isVideoQuality, isWinnerCount } from '@/lib/types';
 import { departmentKey } from '@/lib/eligibility';
 import { requestUser } from '@/lib/auth';
 import { audit } from '@/lib/db';
@@ -10,12 +10,14 @@ const MAX_PEOPLE = 20000;
 
 // Pollers revalidate with If-None-Match; an unchanged state costs a body-less 304.
 export async function GET(req: Request) {
-  const view = new URL(req.url).searchParams.get('view') === 'show' ? 'show' : 'full';
-  const etag = await stateTag(view);
+  const params = new URL(req.url).searchParams;
+  const view = params.get('view') === 'show' ? 'show' : 'full';
+  const flagTime = view === 'show' && params.has('flag') ? Number(params.get('flag')) : undefined;
+  const etag = await stateTag(flagTime === undefined ? view : `show-flag-${flagTime}`);
   const headers = { 'Cache-Control': 'private, no-cache', ETag: etag };
   if (req.headers.get('if-none-match') === etag) return new Response(null, { status: 304, headers });
   const s = await load();
-  return NextResponse.json(view === 'show' ? showState(s) : s, { headers });
+  return NextResponse.json(view === 'show' ? showState(s, flagTime) : s, { headers });
 }
 
 export async function PUT(req: Request) {
@@ -67,6 +69,14 @@ export async function PUT(req: Request) {
     while (end > 0 && plan[end - 1] === '') end--;
     body.settings.effectPlan = plan.slice(0, end);
   }
+  if (body.settings?.groupSeal !== undefined && typeof body.settings.groupSeal !== 'boolean') {
+    return NextResponse.json({ error: 'Giá trị con dấu không hợp lệ.' }, { status: 400 });
+  }
+  if (body.settings?.revealTiming !== undefined) {
+    const timing = cleanTiming(body.settings.revealTiming);
+    if (!timing) return NextResponse.json({ error: 'Thời gian hiệu ứng không hợp lệ.' }, { status: 400 });
+    body.settings.revealTiming = timing;
+  }
   if (body.settings?.cardPlan !== undefined) {
     // Rounds saved with the Linh Xà card or the Múa lân print, both since removed, fall back to the default.
     const plan: unknown = Array.isArray(body.settings.cardPlan)
@@ -88,7 +98,7 @@ export async function PUT(req: Request) {
     s.people = body.people
       .filter((p) => p && typeof p.name === 'string' && p.name.trim())
       .map((p, i) => ({ id: String(p.id || `p${i + 1}`), name: p.name.trim().slice(0, 80), englishName: String(p.englishName || '').trim().slice(0, 80), department: String(p.department || '').trim().slice(0, 160) }));
-    s.excluded = [];
+    // Absentees stay out, like winners: a re-upload must never return them to the draw.
     if (typeof body.sourceFile === 'string') s.sourceFile = body.sourceFile;
   }
   if (body.settings) {
@@ -102,6 +112,22 @@ export async function PUT(req: Request) {
   });
   return NextResponse.json(await save(s));
   });
+}
+
+// Keeps only the entries that change something; null when the value is not a timing table.
+function cleanTiming(value: unknown): RevealTiming | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const out: RevealTiming = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (key === 'flag.hold') continue; // Older admin clients can still submit this setting.
+    if (!TIMING_KEYS.includes(key as TimingKey) || !entry || typeof entry !== 'object') return null;
+    const { seconds, curve } = entry as { seconds?: unknown; curve?: unknown };
+    if (seconds !== null && (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < TIMING_MIN || seconds > TIMING_MAX)) return null;
+    if (!isTimingCurve(curve)) return null;
+    if (seconds === null && curve === 'linear') continue;
+    out[key as TimingKey] = { seconds: seconds === null ? null : Math.round(seconds * 100) / 100, curve };
+  }
+  return out;
 }
 
 function isCardPlan(plan: unknown): plan is CardPlanEntry[] {

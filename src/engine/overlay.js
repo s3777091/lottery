@@ -5,9 +5,10 @@
  * written, follows the camera, and dissolves into gold dust exactly when the original text does.
  * A single winner's card returns at the end, zooming out over the moon.
  */
-import { winnerCard, drawWinnerCardEffect, drawWinnerCardBackground, drawWinnerCardForeground, drawNameSweep, LIVE_REVEALS, TIGER_REVEAL, createRevealSound, tigerFlame, tigerMouth, tigerRoarStrength } from './winner-card';
+import { winnerCard, drawWinnerCardEffect, drawWinnerCardBackground, drawWinnerCardForeground, drawNameSweep, LIVE_REVEALS, liveReveal, TIGER_REVEAL, tigerFlame, tigerMouth, tigerRoarStrength } from './winner-card';
 import { L } from './util';
 import { FX, M, COLORS } from './fx';
+import { cardBurn, cinders } from './card-burn';
 
 const { rand, TAU } = L;
 
@@ -88,6 +89,14 @@ function diffPoints(a, b, max = 1400) {
 // breath while the card beats faster and faster, and only then does the name burst onto it.
 // Seconds after the card arrives:
 const REVEAL = { beats: 1.5, name: 4.4 };
+// An absent winner's card burning and the replacement's card arriving, in seconds from the press:
+// ignite: the card heats where the fire will catch, then the fire bursts on; burn: the fire has eaten the card;
+// crackle: the fire sound again; side: the shells that light the sky first;
+// launch, flight: the big shell that the new card bursts out of, at launch + flight.
+const SWAP = {
+  ignite: 0.5, burn: 2.9, crackle: 1.1, launch: 2.15, flight: 1.05,
+  side: [{ at: 1.7, dur: 0.95, dx: -480, dy: -260, c: 'gold' }, { at: 1.95, dur: 1, dx: 470, dy: -320, c: 'red' }],
+};
 const FRAME_STALL_MS = 1000;
 
 // The winner's name engraved on the glowing card the character touches (effect 2)
@@ -255,7 +264,8 @@ export class Overlay {
     this.detach();
     this.video = video;
     // a one-winner live reveal plays its card's own sound, on the card's beats
-    if (LIVE_REVEALS[this.plan.cardColor] && this.plan.winners.length === 1) this.revealSound = createRevealSound(this.plan.cardColor);
+    const live = this.liveReveal();
+    if (live && this.plan.winners.length === 1) this.revealSound = live.sound();
     const now = performance.now();
     this.startedAt = now - video.currentTime * 1000;
     this.mediaTime = video.currentTime;
@@ -309,6 +319,8 @@ export class Overlay {
     this.cards = [];
     this.shots = [];
     this.final = null;
+    this.swap = null;
+    this.cinders = null;
     this.fx.clear();
     this.fx2.clear();
     this.winTex = null;
@@ -319,9 +331,13 @@ export class Overlay {
   }
 
   /* ---------- show setup ---------- */
-  setup(data, plan, title, hideWinnerName = false) {
+  // timing: Settings.revealTiming, for the reveals of the cards built from now on
+  setTiming(timing) {
+    this.timing = timing || null;
+  }
+
+  setup(data, plan, title) {
     const groupDraw = plan.winners?.length > 1;
-    hideWinnerName ||= groupDraw;
     this.data = data;
     this.plan = plan;
     this.title = title;
@@ -365,30 +381,21 @@ export class Overlay {
       }
       return {
         col, text, isBrush, isTouch, isPanel, f0: col.frames[0][0], cw, ch, tex,
-        // "hide" mode: the last shots (brush column, touched card) carry no name at all
-        hidden: hideWinnerName && (isBrush || isTouch),
+        // Group results are revealed on the flag after the video.
+        hidden: groupDraw && (isBrush || isTouch),
         prevI: 0, peakSeen: false, dust: 0, touched: false, pts: null,
       };
     });
     // the dust points come from the cards' pixels: read them now, not when a card starts to dissolve mid-clip
     for (const c of this.cards) if (!c.isTouch && !c.hidden && c.tex) c.pts = glyphPoints(c.tex);
-    this.setupShots(data, plan, hideWinnerName);
+    this.setupShots(data, plan, groupDraw);
     this.fx2.clear();
-    this.winTex = null;
-    this.winLayers = null;
-    this.namePts = null;
-    if (!groupDraw) {
-      // the card is drawn twice: with only the department, and complete; the name is revealed on it later
-      // a LIVE_REVEALS card plays its reveal on the card itself (the tiger's fire, the water's name layer), so it is built for that
-      const card = { name: (plan.winner.englishName || '—'), vietnameseName: plan.winner.name, info: plan.winner.department, tier: plan.cardColor, title, live: Boolean(LIVE_REVEALS[plan.cardColor]) };
-      const ks = Math.min(2, Math.max(1, this.scale * this.dpr));
-      const full = winnerCard(card, ks);
-      const layers = { blank: winnerCard({ ...card, name: '', vietnameseName: '' }, ks), full };
-      this.winTex = full;
-      this.winLayers = layers;
-      // Sample the lettering during setup so the reveal only reads the prepared points.
-      try { this.namePts = diffPoints(layers.blank.canvas, full.canvas, 1600); } catch { this.namePts = null; }
-    }
+    this.swap = null;
+    this.cinders = null;
+    const win = groupDraw ? null : this.buildWinner(plan, title);
+    this.winTex = win?.full ?? null;
+    this.winLayers = win?.layers ?? null;
+    this.namePts = win?.namePts ?? null;
     this.fx.prepare(this.ctx);
     this.fx2.prepare(this.ctx);
     if (this.gpu === undefined) {
@@ -400,12 +407,231 @@ export class Overlay {
       } catch { /* renderer details are optional */ }
     }
   }
+  // The winner card is drawn twice: with only the department, and complete; the name is revealed on it later.
+  // A LIVE_REVEALS card plays its reveal on the card itself (the tiger's fire, the water's name layer), so it is built for that.
+  buildWinner(plan, title) {
+    const card = { name: (plan.winner.englishName || '—'), vietnameseName: plan.winner.name, info: plan.winner.department, tier: plan.cardColor, title, live: Boolean(LIVE_REVEALS[plan.cardColor]) };
+    const ks = Math.min(2, Math.max(1, this.scale * this.dpr));
+    const full = winnerCard(card, ks);
+    const layers = { blank: winnerCard({ ...card, name: '', vietnameseName: '' }, ks), full };
+    // Sample the lettering now so the reveal only reads the prepared points.
+    let namePts = null;
+    try { namePts = diffPoints(layers.blank.canvas, full.canvas, 1600); } catch { namePts = null; }
+    return { full, layers, namePts };
+  }
+
+  /* ---------- an absent winner: their card burns away and fireworks bring the replacement's ---------- */
+  // plan: the same round with its new winner (same card design, so the new card lands at exactly the size and place
+  // of the old one); onReveal: as for start(), once the new name is on the card; cue(name): 'burn' | 'launch' | 'burst'.
+  // Returns false when there is no winner card on screen to burn.
+  replaceWinner(plan, onReveal, cue) {
+    const t = this.time();
+    if (this.swap || !this.video || !this.final || !this.winLayers || t < this.final.t0 || plan.winners?.length !== 1) return false;
+    // built before the fire starts, so the animation never waits on it
+    const next = this.buildWinner(plan, this.title);
+    const g = this.finalGeom(t);
+    // the area that burns: the card and its glow, kept at the card's size when the fire caught
+    const pad = 120, lw = g.w * g.sc + pad * 2, lh = g.h * g.sc + pad * 2;
+    this.revealSound?.stop();
+    this.revealSound = null;
+    this.onReveal = null;
+    const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    this.swap = { t0: t, plan, next, onReveal, cue, lw, lh, reduce, burn: cardBurn(lh / lw), done: {} };
+    this.cinders = cinders();
+    cue?.('burn');
+    return true;
+  }
+
+  swapSteps(ctx, t, dt) {
+    const s = this.swap, age = t - s.t0, d = s.done, u = L.view.u, cp = this.cardPos();
+    const burnFor = s.reduce ? 0.4 : SWAP.burn, ign = s.reduce ? 0 : SWAP.ignite, b = s.burn;
+    if (!d.burnt) {
+      // the card heats where the fire will catch, then the fire bursts onto it and runs faster and faster
+      let p, heat = 0;
+      if (age < ign) { p = b.start - 0.02; heat = (age / ign) ** 1.6; }
+      else {
+        const k = L.clamp((age - ign) / (burnFor - ign), 0, 1);
+        p = b.start - 0.005 + (1.06 - b.start) * (0.3 * k + 0.7 * k * k);
+      }
+      if (p >= 1.05) { d.burnt = true; if (!s.reduce) this.burnOut(); }
+      else this.drawBurning(ctx, t, dt, p, heat, age - ign);
+    }
+    if (!s.reduce && !d.crackle && age >= SWAP.crackle) { d.crackle = true; s.cue?.('burn'); }
+    if (s.reduce) { if (age >= burnFor + 0.1) this.arrive(); return; }
+    // two side shells light the sky, then the big one climbs to where the card was and the new card bursts out of it
+    SWAP.side.forEach((r, i) => {
+      if (d['side' + i] || age < r.at) return;
+      d['side' + i] = true;
+      const tx = cp.x + r.dx, ty = Math.max(140, cp.y + r.dy);
+      s.cue?.('launch');
+      this.fx2.rocket({ x0: tx + rand(-50, 50), y0: 1110, tx, ty, dur: r.dur, seq: [r.c], onBurst: (o) => {
+        this.fx2.shell(o.x, o.y, { c: r.c, c2: 'white', n: 130, spd: 360 * u, glow: 40, life: [1.1, 1.7] });
+        s.cue?.('burst');
+      } });
+    });
+    if (!d.launch && age >= SWAP.launch) {
+      d.launch = true;
+      s.cue?.('launch');
+      const tier = TIER[s.plan.cardColor] || TIER.tiger;
+      this.fx2.rocket({ x0: cp.x + rand(-30, 30), y0: 1110, tx: cp.x, ty: cp.y, dur: SWAP.flight, seq: ['gold', tier.fx], onBurst: () => this.arrive() });
+    }
+    // in case the rocket is lost (sparks cleared, the page hidden), the card still comes
+    if (age >= SWAP.launch + SWAP.flight + 0.8) this.arrive();
+  }
+
+  // The new winner's card bursts out of the last shell and plays its own reveal, as after the clip.
+  arrive() {
+    const s = this.swap;
+    if (!s || this.swap !== s) return;
+    this.swap = null;
+    // the last of the smoke clears for the new card
+    this.cinders?.hurry(0.5);
+    this.plan = s.plan;
+    this.winTex = s.next.full;
+    this.winLayers = s.next.layers;
+    this.namePts = s.next.namePts;
+    this.final = { t0: this.time() };
+    const live = this.liveReveal();
+    this.revealSound = live ? live.sound() : null;
+    this.onReveal = s.onReveal;
+    const tier = TIER[this.plan.cardColor] || TIER.tiger, cp = this.cardPos(), u = L.view.u;
+    this.fx.flash = 0.75;
+    this.fx.flashRGB = '255,236,200';
+    this.fx.ring(cp.x, cp.y, tier.fx, 700 * cp.s, 1.2, 6);
+    this.fx.ring(cp.x, cp.y, 'white', 460 * cp.s, 0.9, 4);
+    this.fx.burst(cp.x, cp.y, { c: tier.fx, c2: 'gold', n: 420, spd: 900 * cp.s, tw: 1, g: 60, life: [1.4, 2.6], s: [1.6, 3.2] });
+    this.fx.willow(cp.x, cp.y, 'gold', 220);
+    if (!s.reduce) this.fx2.shell(cp.x, cp.y, { c: 'gold', c2: tier.fx, mix: 0.4, n: 220, spd: 640 * u, glow: 80, life: [1.3, 2] });
+    s.cue?.('burst');
+  }
+
+  // the old card, as it was on screen, eaten by the fire line up to p; heat: 0..1 before the fire catches;
+  // since: seconds since the fire caught (below 0 before)
+  drawBurning(ctx, t, dt, p, heat, since) {
+    const s = this.swap, b = s.burn, g = this.finalGeom(t), k = this.scale * this.dpr, u = L.view.u;
+    const cw = g.w * g.sc, motion = !s.reduce;
+    // the card shudders as it heats, jolts when the fire bursts on, and trembles while it burns
+    const sh = !motion ? 0 : since < 0 ? 2.5 * heat : 1.2 + 10 * Math.exp(-since * 5);
+    const x0 = g.cx - s.lw / 2 + rand(-1, 1) * sh, y0 = g.cy - s.lh / 2 + rand(-1, 1) * sh * 0.7;
+    s.gx = g.cx; s.gy = g.cy; s.cw = cw; s.ch = g.h * g.sc;
+    const span = since >= 0 ? b.span(p) : 0;
+    // the fire lights the room around the card, flickering
+    if (motion) {
+      const light = (since < 0 ? 0.14 * heat : 0.3 * Math.min(1.3, 0.45 + span)) * (0.82 + 0.12 * Math.sin(t * 17) + 0.06 * Math.sin(t * 43));
+      const R = Math.max(s.lw, s.lh) * 1.15, lx0 = g.cx, ly0 = g.cy + s.lh * 0.12;
+      const lg = ctx.createRadialGradient(lx0, ly0, 0, lx0, ly0, R);
+      lg.addColorStop(0, `rgba(255,120,35,${light})`);
+      lg.addColorStop(0.45, `rgba(255,78,18,${light * 0.45})`);
+      lg.addColorStop(1, 'rgba(255,60,10,0)');
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.fillStyle = lg;
+      ctx.fillRect(lx0 - R, ly0 - R, R * 2, R * 2);
+      ctx.restore();
+    }
+    const pw = Math.ceil(s.lw * k), ph = Math.ceil(s.lh * k);
+    if (!s.layer || s.layer.width !== pw || s.layer.height !== ph) {
+      s.layer = L.canvas(pw, ph);
+      // drawn on every frame, so on the GPU like the overlay itself
+      s.lx = s.layer.getContext('2d', { willReadFrequently: false });
+    }
+    const lx = s.lx;
+    lx.globalCompositeOperation = 'source-over';
+    lx.globalAlpha = 1;
+    lx.setTransform(1, 0, 0, 1, 0, 0);
+    lx.clearRect(0, 0, pw, ph);
+    lx.setTransform(k, 0, 0, k, -x0 * k, -y0 * k);
+    this.drawFinal(lx, t, true);
+    if (!s.covered) { s.covered = true; b.cover(s.layer); }
+    // the whole card warms in the firelight
+    const warm = 0.2 * heat + (since >= 0 ? 0.14 : 0);
+    if (warm > 0) {
+      lx.globalCompositeOperation = 'source-atop';
+      lx.fillStyle = `rgba(255,70,10,${warm})`;
+      lx.fillRect(x0, y0, s.lw, s.lh);
+    }
+    b.paint(p, t, since < 0 ? heat : Math.max(0, 1 - since * 3));
+    lx.setTransform(1, 0, 0, 1, 0, 0);
+    lx.globalCompositeOperation = 'source-atop';
+    lx.drawImage(b.char, 0, 0, pw, ph);
+    lx.globalCompositeOperation = 'destination-in';
+    lx.drawImage(b.mask, 0, 0, pw, ph);
+    lx.globalCompositeOperation = 'source-over';
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.drawImage(s.layer, x0 * k, y0 * k, pw, ph);
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.drawImage(b.glow, x0 * k, y0 * k, pw, ph);
+    // the rim lights the air around it: the same glow, wider and fainter
+    ctx.globalAlpha = 0.5;
+    ctx.drawImage(b.glow, (x0 - s.lw * 0.03) * k, (y0 - s.lh * 0.03) * k, pw * 1.06, ph * 1.06);
+    ctx.globalAlpha = 0.22;
+    ctx.drawImage(b.glow, (x0 - s.lw * 0.08) * k, (y0 - s.lh * 0.08) * k, pw * 1.16, ph * 1.16);
+    ctx.restore();
+    if (!motion || since < 0 || p >= 1) return;
+    const C = this.cinders, at = (pts, i) => [x0 + pts[i] * s.lw, y0 + pts[i + 1] * s.lh];
+    // the fire bursts onto the card: a flash, a spray of sparks and a gout of flame where it catches
+    if (!s.caught) {
+      s.caught = true;
+      this.fx.flash = 0.42;
+      this.fx.flashRGB = '255,130,50';
+      const pts = b.front(b.start + 0.015, 18);
+      for (let i = 0; i < pts.length; i += 2) {
+        const [x, y] = at(pts, i);
+        for (let q = 0; q < 4; q++) C?.flame(x + rand(-0.05, 0.05) * cw, y, cw * rand(0.3, 0.5), -cw * rand(0.6, 1.1));
+        C?.smoke(x, y - cw * 0.06, cw * rand(0.14, 0.22), -cw * rand(0.25, 0.4), 0.4);
+        for (let q = 0; q < 12; q++) {
+          const a = -Math.PI / 2 + rand(-1.25, 1.25), v = rand(260, 720) * u;
+          this.fx2.add({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, drag: rand(1, 1.8), g: 260 * u, turb: 60, life: rand(0.6, 1.4), s: rand(1, 2.4) * u, c: Math.random() < 0.35 ? 'white' : Math.random() < 0.6 ? 'gold' : 'amber', tw: rand(4, 9) });
+        }
+      }
+    }
+    // flames, smoke, ash and sparks rise off the fire line, more of them the longer it is
+    const n = Math.min(1.5, 0.35 + span) * dt, count = (r) => Math.floor(r * n + Math.random());
+    let pts = b.front(p, count(300));
+    for (let i = 0; i < pts.length; i += 2) {
+      const [x, y] = at(pts, i);
+      C?.flame(x, y + cw * 0.02, cw * rand(0.12, 0.32), -cw * rand(0.35, 0.8));
+    }
+    pts = b.front(p, count(34));
+    for (let i = 0; i < pts.length; i += 2) {
+      const [x, y] = at(pts, i);
+      C?.smoke(x, y - cw * 0.08, cw * rand(0.1, 0.2), -cw * rand(0.2, 0.38), rand(0.2, 0.36));
+    }
+    pts = b.front(p - 0.01, count(60));
+    for (let i = 0; i < pts.length; i += 2) {
+      const [x, y] = at(pts, i);
+      C?.ash(x, y, cw * rand(0.007, 0.022), rand(-0.3, 0.3) * cw, -cw * rand(0.3, 0.85));
+    }
+    pts = b.front(p, count(220));
+    for (let i = 0; i < pts.length; i += 2) {
+      const [x, y] = at(pts, i);
+      this.fx2.add({ x, y, vx: rand(-80, 80) * u, vy: rand(-320, -120) * u, g: -25 * u, drag: 0.9, turb: 120, life: rand(0.9, 2.2), s: rand(0.7, 1.6) * u, c: Math.random() < 0.3 ? 'white' : Math.random() < 0.6 ? 'gold' : 'amber', tw: rand(5, 10) });
+    }
+  }
+
+  // the last of the card goes up: a puff of smoke and ash, and a spray of embers where it was
+  burnOut() {
+    const s = this.swap, C = this.cinders, u = L.view.u;
+    if (!s || s.gx === undefined) return;
+    const { gx, gy, cw, ch } = s;
+    this.fx.flash = 0.25;
+    this.fx.flashRGB = '255,110,40';
+    for (let i = 0; i < 16; i++) C?.smoke(gx + rand(-0.45, 0.45) * cw, gy + rand(-0.2, 0.45) * ch, cw * rand(0.16, 0.3), -cw * rand(0.12, 0.3), rand(0.25, 0.4));
+    for (let i = 0; i < 55; i++) C?.ash(gx + rand(-0.4, 0.4) * cw, gy + rand(-0.4, 0.4) * ch, cw * rand(0.008, 0.024), rand(-0.6, 0.6) * cw, -cw * rand(0.3, 1));
+    for (let i = 0; i < 10; i++) C?.flame(gx + rand(-0.35, 0.35) * cw, gy + rand(-0.1, 0.4) * ch, cw * rand(0.2, 0.36), -cw * rand(0.5, 0.9));
+    for (let i = 0; i < 140; i++) {
+      const a = -Math.PI / 2 + rand(-1.4, 1.4), v = rand(120, 560) * u;
+      this.fx2.add({ x: gx + rand(-0.4, 0.4) * cw, y: gy + rand(-0.3, 0.4) * ch, vx: Math.cos(a) * v, vy: Math.sin(a) * v, drag: rand(1, 2), g: 80 * u, turb: 90, life: rand(0.8, 1.9), s: rand(0.8, 2) * u, c: Math.random() < 0.25 ? 'white' : Math.random() < 0.6 ? 'gold' : 'amber', tw: rand(4, 9) });
+    }
+  }
+
   /* ---------- effect 3: fireworks that burst into names ---------- */
   // Every firework of the clip (or an extra canvas rocket in empty sky) explodes into one candidate's
   // name, written only with firework sparks (no text image): the sparks fly out of the burst, settle
   // into the letters, glitter, then fall away as embers. The big final firework spells the winner,
   // whose sparks then drift down into the character's hand.
-  setupShots(data, plan, hideWinnerName) {
+  setupShots(data, plan, groupDraw) {
     this.shots = [];
     const fw = data.fireworks;
     if (!fw) return;
@@ -449,7 +675,7 @@ export class Overlay {
       this.shots.push({ ...s, ...shot, glow: glow(shot, s.c), at: s.at && { x: s.at.x * W, y: s.at.y * H }, grp: 100 + i, hold: s.hold || 1.5 });
     });
     const w = fw.winner;
-    const win = hideWinnerName ? { text: '', pts: [], x: w.x * W, y: w.y * H }
+    const win = groupDraw ? { text: '', pts: [], x: w.x * W, y: w.y * H }
       // a department is longer than a name: more stars keep its smaller letters readable
       : make(winner, { x: w.x, y: w.y, size: 140, maxW: 1300, pts: Math.max(2200, Math.min(4000, winner.length * 170)) });
     this.shots.push({ ...w, ...win, glow: glow(win, 'gold'), c: w.c || 'cyan', grp: 99, hold: (w.release ?? w.t + 1.5) - w.t, isWinner: true, hand: w.hand && { x: w.hand.x * W, y: w.hand.y * H } });
@@ -594,7 +820,8 @@ export class Overlay {
     const videoGap = now - this.stamp;
     const framesStalled = animationGap >= FRAME_STALL_MS && (!video.requestVideoFrameCallback || videoGap >= FRAME_STALL_MS);
 
-    if (this.onReveal && t >= this.data.moon + this.revealName()) {
+    // the card arrives at the moon, or later when a replacement's card bursts in
+    if (this.onReveal && t >= (this.final ? this.final.t0 : this.data.moon) + this.revealName()) {
       const reveal = this.onReveal;
       this.onReveal = null;
       reveal((framesStalled && !document.hidden) || this.ctx.isContextLost?.() === true);
@@ -652,10 +879,13 @@ export class Overlay {
     const f0 = pf ? performance.now() : 0;
     this.fx.draw(ctx);
     if (pf) pf.fx.push(performance.now() - f0);
-    if (this.final && this.winTex) {
+    if (this.swap) this.swapSteps(ctx, t, dt);
+    else if (this.final && this.winTex) {
       this.revealSteps(t, dt);
       this.drawFinal(ctx, t);
     }
+    // the flames, smoke and ash of a burning card, until the last of them is gone
+    if (this.cinders && !this.cinders.step(ctx, dt) && !this.swap) this.cinders = null;
     this.fx2.update(dt);
     this.fx2.draw(ctx);
     this.fx.drawFlash(ctx);
@@ -773,7 +1003,7 @@ export class Overlay {
     }
   }
 
-  // Effect 2: the touched card carries the winner's name; it lights up when the hand touches it
+  // Effect 2: the touched card carries the winner's department and lights up when touched.
   drawTouchCard(ctx, card, g, t) {
     const local = t - card.f0 / this.data.fps;
     const touch = this.data.touch ?? Infinity;
@@ -781,7 +1011,7 @@ export class Overlay {
     if (write <= 0) return;
     const glow = t >= touch ? Math.max(0, 1 - (t - touch) / 0.9) : 0;
     if (!card.hidden) this.drawTouchName(ctx, card, g, write, glow);
-    // the moment of touch: burst of light (kept in "hide" mode, only the name is left out)
+    // The touch still triggers a burst of light in group rounds.
     if (t >= touch && !card.touched) {
       card.touched = true;
       const tier = TIER[this.plan.cardColor] || TIER.tiger;
@@ -857,7 +1087,7 @@ export class Overlay {
 
   // Size and place of the final card at time t: it zooms in, floats, and beats while the name is awaited
   replayWaterAt(clientX, clientY) {
-    if (!this.final || this.plan?.cardColor !== 'water' || !this.winLayers ||
+    if (!this.final || this.swap || this.plan?.cardColor !== 'water' || !this.winLayers ||
         window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
     const t = this.time(), g = this.finalGeom(t), bounds = this.canvas.getBoundingClientRect();
     const x = (clientX - bounds.left) * L.view.W / bounds.width;
@@ -867,7 +1097,9 @@ export class Overlay {
     }
   }
   finalGeom(t) {
-    const age = t - (this.final.replayAt ?? this.final.t0);
+    // real: seconds since the card arrived; age: the card's own clock, which a retimed reveal runs slower or faster
+    const real = t - (this.final.replayAt ?? this.final.t0);
+    const timed = this.liveReveal(), age = timed ? timed.clock(real) : real;
     const e = Math.min(1, (t - this.final.t0) / 1.25);
     const W = this.winTex, cp = this.cardPos();
     const fit = Math.min(0.86, 650 / W.h);
@@ -890,13 +1122,21 @@ export class Overlay {
       cy += (0.5 - cam.fy) * h * sc * (cam.z - 1);
       sc *= cam.z;
     }
-    return { age, e, w, h, sc, cx, cy, pulse };
+    return { age, real, e, w, h, sc, cx, cy, pulse };
   }
 
   // seconds after the card arrives when the name is complete on it
   revealName() {
-    const live = this.winLayers && LIVE_REVEALS[this.plan?.cardColor];
-    return live ? live.name : REVEAL.name;
+    const live = this.liveReveal();
+    return live ? live.realName : REVEAL.name;
+  }
+
+  // the card's live reveal (LIVE_REVEALS, timed for this card), when it plays one
+  liveReveal() {
+    const tier = this.plan?.cardColor;
+    if (!this.winLayers || !LIVE_REVEALS[tier]) return null;
+    if (this.liveFor !== this.winLayers) { this.liveFor = this.winLayers; this.live = liveReveal(tier, this.winLayers.full, this.timing); }
+    return this.live;
   }
 
   // a point of the card (0..1 of its size) on screen
@@ -911,14 +1151,14 @@ export class Overlay {
       // heartbeats that come faster and faster until the name
       const beats = [];
       for (let b = REVEAL.beats, gap = 0.8; b < REVEAL.name - 0.15; b += gap, gap = Math.max(0.2, gap * 0.8)) beats.push(b);
-      const live = this.winLayers && LIVE_REVEALS[this.plan.cardColor];
+      const live = this.liveReveal();
       f.r = live ? { name: live.name, beats: [], done: {}, live, tier: this.plan.cardColor, tiger: this.plan.cardColor === 'tiger' } : { name: REVEAL.name, beats, done: {} };
     }
     const r = f.r, d = r.done, g = this.finalGeom(t), age = g.age, u = L.view.u;
     const tier = TIER[this.plan.cardColor] || TIER.tiger;
     const np = this.namePts;
     const nameAt = np ? this.cardPoint(g, np.cx, np.cy) : { x: g.cx, y: g.cy - g.h * 0.08 };
-    if (r.live) this.revealSound?.sync(age, this.video?.muted ? 0 : (this.video?.volume ?? 1));
+    if (r.live) this.revealSound?.sync(age, this.video?.muted ? 0 : (this.video?.volume ?? 1), r.live.speed(g.real), g.real);
     if (r.tiger) return this.tigerSteps(t, dt, g, nameAt);
     if (r.tier === 'water' || r.tier === 'rooster') return; // these animate in card coordinates
     // while the name is still blank, gold dust spirals into its place, faster and faster
@@ -1018,13 +1258,14 @@ export class Overlay {
     }
   }
 
-  drawFinal(ctx, t) {
+  // bare: only the card (it is burning), without the darkened room or the sparkles around it
+  drawFinal(ctx, t, bare = false) {
     const g = this.finalGeom(t), { age, e, w, h, sc, cx, cy } = g;
     const r = this.final.r, Ls = this.winLayers || { blank: this.winTex, full: this.winTex };
     const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     const tier = TIER[this.plan.cardColor] || TIER.tiger;
     // the room darkens while everyone waits for the name, and brightens back once it is there
-    if (r) {
+    if (r && !bare) {
       const dim = 0.5 * L.clamp((age - 0.8) / 1.5, 0, 1) * L.clamp(1 - (age - r.name) / 0.6, 0, 1);
       if (dim > 0.01) {
         ctx.save();
@@ -1075,7 +1316,7 @@ export class Overlay {
       ctx.drawImage(Ls.full.canvas, -w / 2, -h / 2, w, h);
     }
     ctx.restore();
-    if (e >= 1 && Math.random() < 0.6) {
+    if (!bare && e >= 1 && Math.random() < 0.6) {
       const a = rand(TAU);
       this.fx.add({ x: cx + Math.cos(a) * w * 0.52, y: cy + Math.sin(a) * h * 0.56, vx: 0, vy: -rand(20, 60), life: rand(0.8, 1.6), s: rand(1, 2.2), c: 'gold', tw: 8 });
     }

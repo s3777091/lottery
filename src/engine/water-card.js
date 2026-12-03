@@ -1,10 +1,11 @@
+import { brandFile } from '../lib/brand';
 import { WATER_REVEAL, waterCamera, prepareIce, drawIce, drawEyeDrop, departmentPose } from './water-ice.js';
 export { WATER_REVEAL, waterCamera };
 // Water-goat edition: static layers composited each frame through a WebGL liquid surface
 // (refraction, caustics, specular crests, lens droplets). Falls back to plain 2D without WebGL.
 export const WATER_W = 1320, WATER_H = 720;
 let ornament, layers, renderer;
-export function loadWaterCardAssets(){return new Promise(resolve=>{if(ornament)return resolve();const image=new Image();image.onload=()=>{ornament=image;resolve();};image.onerror=()=>resolve();image.src='/brand/tidal-goat-abstract-v2.webp';});}
+export function loadWaterCardAssets(){return new Promise(resolve=>{if(ornament)return resolve();const image=new Image();image.onload=()=>{ornament=image;resolve();};image.onerror=()=>resolve();brandFile('/brand/tidal-goat-abstract-v2.webp').then(src=>{image.src=src;});});}
 function rim(x,inset=0){
  const pts=[[30,120],[85,64],[254,44],[370,48],[490,24],[610,24],[730,48],[930,38],[1010,62],[1074,118],[1052,390],[1000,453],[820,477],[280,477],[99,453],[46,390]];
  x.beginPath();pts.forEach(([a,b],i)=>{const px=550+(a-550)*(1-inset/550),py=260+(b-260)*(1-inset/260);i?x.lineTo(px,py):x.moveTo(px,py);});x.closePath();
@@ -29,10 +30,11 @@ function pond(x){
  x.restore();
 }
 const graphemes=value=>typeof Intl!=='undefined'&&Intl.Segmenter?Array.from(new Intl.Segmenter('vi',{granularity:'grapheme'}).segment(value),s=>s.segment):Array.from(value.normalize('NFC'));
-// Each letter's column on the card (card pixels), from the advance of the text up to it; spaces get none.
+// Each letter's column on the card (card pixels), from the advance of the text up to it, and which word of the row
+// it is in; spaces get none.
 function glyphRow(x,value,cy,size){
- const left=550-x.measureText(value).width/2,out=[];let prefix='',a=left;
- for(const ch of graphemes(value)){prefix+=ch;const b=left+x.measureText(prefix).width;if(ch.trim())out.push({x0:a+110,x1:b+110,cy:cy+130,size});a=b;}
+ const left=550-x.measureText(value).width/2,out=[];let prefix='',a=left,word=0,space=false;
+ for(const ch of graphemes(value)){prefix+=ch;const b=left+x.measureText(prefix).width;if(ch.trim()){if(space&&out.length)word++;space=false;out.push({x0:a+110,x1:b+110,cy:cy+130,size,word});}else space=true;a=b;}
  return out;
 }
 // glyphs: when given, collects the letters of the rows drawn (for the reveal, which raises them one by one).
@@ -49,13 +51,13 @@ export function waterWinnerCard(o,scale=1){
  const [bg,bx]=layer(scale);pond(bx);
  // live: the show's reveal raises the names out of the water, so they get a layer of their own
  const [text,tx]=layer(scale);const right=lettering(tx,o.live?{...o,name:'',vietnameseName:''}:o);
- let name=null,glyphs=null;if(o.live){const [nc,nx]=layer(scale);const rows=[];lettering(nx,{name:o.name,vietnameseName:o.vietnameseName},rows);name=nc;glyphs=letterSchedule(rows);}
+ let name=null,glyphs=null,reveal=null;if(o.live){const [nc,nx]=layer(scale);const rows=[];lettering(nx,{name:o.name,vietnameseName:o.vietnameseName},rows);name=nc;({glyphs,reveal}=letterSchedule(rows));}
  // Red: water surface extent. Green: softened copy that raises a meniscus against the rail.
  const [mask,mx]=layer(scale);mx.fillStyle='#000';mx.fillRect(-110,-130,WATER_W,WATER_H);rim(mx,22);mx.fillStyle='#f00';mx.fill();
  mx.globalCompositeOperation='lighter';mx.filter='blur(16px)';rim(mx,30);mx.fillStyle='#0f0';mx.fill();mx.filter='none';
  const [orn,ox]=layer(scale,false);if(ornament)ox.drawImage(ornament,8,8,1304,688);
  const [canvas,x]=layer(scale,false);x.drawImage(bg,0,0,WATER_W,WATER_H);x.drawImage(text,0,0,WATER_W,WATER_H);
- layers={bg,text,mask,orn,scale,name,glyphs,hit:{x:660+right,y:551},ice:null,flowTime:null,flowValue:0};
+ layers={bg,text,mask,orn,scale,name,glyphs,reveal,hit:{x:660+right,y:551},ice:null,flowTime:null,flowValue:0};
  return {canvas,w:WATER_W,h:WATER_H,layers};
 }
 // Lens droplets: splash arcs off the plume and horn, bubbles rising along the sides, resting dew.
@@ -188,26 +190,48 @@ const clamp01 = value => Math.max(0, Math.min(1, value));
 const smooth = value => { const t = clamp01(value); return t*t*(3-2*t); };
 let emptyName;
 
-// How long one letter takes to surface.
-const LETTER_RISE=.42;
+// The first name is spelled out, one letter at a time. The suspense is in its first letters: the second waits FIRST
+// seconds, the third SECOND; by then the name is guessed, so the rest of it ripples up quickly, each wait shorter
+// than the last (the last about half the first), QUICK each on average and QUICK_TOTAL together at most, so a long
+// name is no slower than a short one. A two-letter name waits TWO. A letter takes about its wait to come up (RISE_MIN..RISE_MAX). Right behind
+// the last letter (AFTER) the rest of the name and the Vietnamese name surface together, in LETTER_RISE.
+const FIRST=3,SECOND=1.2,TWO=2,QUICK=.45,QUICK_TOTAL=1,RISE_MIN=.4,RISE_MAX=1.1,AFTER=.4,LETTER_RISE=.6;
+// The waits between the letters of a first name of n letters (n-1 of them).
+export function spellGaps(n){
+ if(n<2)return [];
+ if(n===2)return [TWO];
+ const m=n-3,total=Math.min(QUICK_TOTAL,m*QUICK),weights=Array.from({length:m},(_,i)=>2*m-i),sum=weights.reduce((a,b)=>a+b,0);
+ return [FIRST,SECOND,...weights.map(w=>total*w/sum)];
+}
 // Each letter gets a strip of the name layer: its own column (a space goes to the letter before it, the row's ends
-// get room for the shadow) and its own row's band. The first letter surfaces alone, then the rest follow in turn.
+// get room for the shadow) and its own row's band.
+// reveal: when the name has landed (name), when the reveal hands over to the still card (calm), and when each letter
+// of the first name breaks the surface (letters), for the card's sound
 function letterSchedule(rows){
  rows=rows.filter(row=>row.length);
  const W=WATER_REVEAL,out=[];
  rows.forEach((row,r)=>{
    const {cy,size}=row[0],above=rows[r-1]?.[0].cy,below=rows[r+1]?.[0].cy;
    const top=above===undefined?cy-size*.95-14:(above+cy)/2,bottom=below===undefined?cy+size*.8+14:(cy+below)/2;
-   row.forEach((g,i)=>out.push({x0:i?g.x0:g.x0-18,x1:i<row.length-1?row[i+1].x0:g.x1+18,top,bottom,cy,size,t:0}));
+   row.forEach((g,i)=>out.push({x0:i?g.x0:g.x0-18,x1:i<row.length-1?row[i+1].x0:g.x1+18,top,bottom,cy,size,spell:!r&&!g.word,t:0,d:LETTER_RISE}));
  });
- const step=Math.min(.09,(W.name-LETTER_RISE-W.rest)/Math.max(1,out.length-2));
- out.forEach((g,i)=>{g.t=i?W.rest+(i-1)*step:W.rise;});
- return out;
+ const first=out.filter(g=>g.spell),gaps=spellGaps(first.length);
+ let at=W.rise;
+ first.forEach((g,i)=>{g.t=at;g.d=Math.min(RISE_MAX,Math.max(RISE_MIN,(gaps[i]??RISE_MAX)+.1));at+=gaps[i]??0;});
+ const rest=first.length?first[first.length-1].t+AFTER:W.rise;
+ out.forEach(g=>{if(!g.spell)g.t=rest;});
+ const name=Math.max(W.rise,...out.map(g=>g.t+g.d));
+ return {glyphs:out,reveal:{name,calm:name+.3,letters:first.map(g=>g.t)}};
+}
+// The water card's reveal as built: its name time depends on the first name.
+export function waterReveal(card){
+ const r=card?.layers?.reveal;
+ return r||{name:WATER_REVEAL.name,calm:WATER_REVEAL.calm,letters:[]};
 }
 const outBack=k=>{const c=1.9,u=k-1;return 1+(c+1)*u*u*u+c*u*u;};
 function drawLetters(ctx,L,age){
  for(const g of L.glyphs){
-   const k=clamp01((age-g.t)/LETTER_RISE);if(k<=0)continue;
+   const k=clamp01((age-g.t)/g.d);if(k<=0)continue;
    ctx.save();ctx.globalAlpha*=smooth(k/.55);ctx.translate(0,46*(1-outBack(k)));
    ctx.beginPath();ctx.rect(g.x0,g.top,g.x1-g.x0,g.bottom-g.top);ctx.clip();
    ctx.drawImage(L.name,0,0,WATER_W,WATER_H);ctx.restore();
@@ -247,7 +271,7 @@ export function waterForeground(ctx,time,width,height,age,card){
  if(renderer===undefined){try{renderer=createRenderer();}catch(error){console.warn('Water card shader unavailable',error);renderer=null;}}
  const L=card?.layers||layers;
  if(!L)return flatOrnament(ctx,time,width,height);
- const animating=L.name && age!==undefined && age<WATER_REVEAL.calm;
+ const animating=L.name && age!==undefined && age<(L.reveal?.calm??WATER_REVEAL.calm);
  ctx.save();ctx.scale(width/WATER_W,height/WATER_H);
  if(renderer){
    drawWater(ctx,time,age,L,animating);

@@ -110,7 +110,7 @@
 .mark { border: 1px solid #a78c65; border-radius: 4px; background: transparent; color: inherit; padding: .38em .65em; }
 .mark:hover { background: #9971351a; }
 .absent { color: #963725; }
-.footer { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 8px; margin-top: clamp(8px, 2cqh, 24px); font-size: clamp(11px, 1cqw, 18px); }
+.footer { display: flex; flex: none; align-items: center; justify-content: flex-end; gap: 8px; margin-top: clamp(8px, 2cqh, 24px); font-size: clamp(11px, 1cqw, 18px); }
 .next { display: inline-flex; align-items: center; gap: 12px; padding: .65em 1.2em; background: #8b3023; border: 1px solid #79271e; border-radius: 4px; color: #fff6e4; font: 600 clamp(13px, 1.1cqw, 22px)/1.3 var(--ui); }
 .procession :focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
 @container (max-width: 760px) {
@@ -138,23 +138,119 @@
 .flagPaper .scroll thead th { background: #f1e8d6f2; }
 .flagPaper .footer { margin-top: auto; padding-top: min(1.2cqh, 12px); }
 
-/* The lottery pace: the heading is stamped, then row by row the department spins and stops, then the name. */
+/* Reserve each landing spot before the first rocket, including the attendance column. */
 .content[data-staged] .heading { animation: stamp .5s .15s cubic-bezier(.3,1.5,.5,1) both; }
-.content[data-staged] .scroll tbody tr { animation: rise .4s calc(.45s + var(--i, 0) * 40ms) both; }
-.content[data-staged] .scroll tbody tr { scroll-margin-top: 2.6em; }
+.content[data-staged] table { table-layout: fixed; font-size: max(12px, 1.55cqw); }
+.content[data-staged] thead th:first-child { width: 8%; }
+.content[data-staged] thead th:nth-child(2) { width: 31%; }
+.content[data-staged] thead th:last-child { width: 16%; }
+.content[data-staged] .mark, .content[data-staged] .absent { white-space: normal; }
+.content [data-landed] { position: relative; }
+.content [data-landed="false"] > * { visibility: hidden; }
+.content [data-landed="false"]::after { content: '· · ·'; position: absolute; top: 50%; translate: 0 -50%; color: #987f58; }
+.content [data-landed="true"] { animation: inkImpact .38s ease-out; }
+@keyframes inkImpact {
+  0% { background: #f5b83ba8; box-shadow: inset 0 -3px #af661e; }
+  100% { background: transparent; box-shadow: inset 0 0 transparent; }
+}
 .content[data-staged] .footer { opacity: 0; transition: opacity .5s; }
 .content[data-staged][data-done] .footer { opacity: 1; }
-.department { white-space: nowrap; }
-.pending { color: #a48a63; letter-spacing: .25em; }
-.reel { display: block; height: 1.35em; line-height: 1.35em; overflow: hidden; }
-.reelStrip { display: flex; flex-direction: column; animation: spinReel var(--roll, 900ms) cubic-bezier(.12,.62,.22,1) both; }
-.reelStrip > span { height: 1.35em; flex: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.reelStrip > span:not(:last-child) { color: #8a6f4c; filter: blur(.5px); }
-.name { position: relative; }
-.name[data-covered] .nameText { visibility: hidden; }
-/* The name reel sits over the hidden name, so nothing moves when it stops. */
-.nameReel { position: absolute; left: 0; right: .5em; top: 50%; translate: 0 -50%; height: 1.35em; line-height: 1.35em; overflow: hidden; }
-.nameReel > .pending { letter-spacing: .5em; }
-.nameReel .reelStrip { animation-duration: var(--land, 900ms); }
 @keyframes stamp { from { opacity: 0; transform: scale(1.5); } to { opacity: 1; transform: none; } }
-@keyframes spinReel { from { transform: translateY(0); } to { transform: translateY(calc(-100% + 1.35em)); } }
+
+.fireworks {
+  position: absolute; inset: 0; z-index: 4; container-type: size; pointer-events: none;
+  display: grid; place-items: center; isolation: isolate;
+}
+.fireworks::before {
+  content: ''; position: absolute; inset: 0; background: radial-gradient(ellipse, #291610aa, #29161066);
+  opacity: 0; transition: opacity .2s;
+}
+.fireworks:is([data-phase="launch"], [data-phase="department"], [data-phase="pair"])::before { opacity: 1; }
+.fireworks canvas { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; }
+.popup {
+  position: relative; width: 68cqw; min-height: 53cqh; box-sizing: border-box;
+  display: grid; align-content: center; gap: 1.6cqh; padding: 5cqh 4.7cqw 8cqh;
+  text-align: center; overflow-wrap: anywhere; visibility: hidden;
+  background: #f5ead5 center / 100% 100% no-repeat; box-shadow: 0 1.2cqh 4.5cqh #25150670;
+}
+.popup span { display: block; color: #715537; font: 600 1.4cqw/1.4 var(--ui); }
+.popup strong { display: block; color: #3d3020; font: 700 7cqw/1.22 var(--serif); text-wrap: balance; }
+.popupName { opacity: 0; }
+.popupName strong { color: #922d21; }
+.fireworks:is([data-phase="department"], [data-phase="pair"], [data-phase="flight"]) .popup { visibility: visible; }
+.fireworks[data-phase="department"] .popupDepartment strong,
+.fireworks[data-phase="pair"] .popupName strong { animation: bloom .22s cubic-bezier(.2,.9,.3,1.12) both; }
+.fireworks:is([data-phase="pair"], [data-phase="flight"]) .popupName { opacity: 1; }
+@keyframes bloom { from { opacity: .2; transform: scale(.58); } to { opacity: 1; transform: scale(1); } }
+
+/* The new winner locks into the cell as the fireworks burst: the name stamps down glowing, then cools to ink. */
+.replacementName { display: inline-block; transform-origin: 0 60%; animation: namePop .7s cubic-bezier(.2,1.5,.4,1) both; }
+@keyframes namePop {
+  0% { transform: scale(1.45); color: #d2491c; text-shadow: 0 0 .35em #ffd27a, 0 0 .9em #ff9b3d; }
+  45% { color: #b8361a; text-shadow: 0 0 .25em #ffcf6ab0; }
+  100% { transform: none; text-shadow: none; }
+}
+/* The name cell as a lottery reel: one name shows at a time, the strip fading at the window's edges. */
+.reel {
+  display: block; overflow: hidden; position: relative;
+  mask-image: linear-gradient(transparent, #000 20%, #000 80%, transparent);
+}
+.reelStrip { display: block; will-change: transform; }
+.reelItem { display: flex; flex-direction: column; justify-content: center; overflow: hidden; white-space: nowrap; }
+.reelItem[data-final] { justify-content: flex-start; }
+
+/* The imperial seal, stamped by the foot of the flag once every name is on the board: it drops from above, slams
+   onto the cloth (the board jolts, ink specks fly, a ring of dust spreads) and stays as a print in the cloth. */
+/* On the flag it sits square in the lower corner of the red frame (the flag's foot), between the frame and the
+   board's own margin, so it covers neither the frame nor a name. */
+.seal {
+  position: absolute; z-index: 3; pointer-events: none; width: 13.8cqh; aspect-ratio: 1;
+  left: 5.2cqw; top: calc(84.6cqh - 13.8cqh);
+}
+/* On the plain paper it takes the footer's left end, and the footer keeps room for it. */
+.paper ~ .seal {
+  width: 12cqh; top: auto;
+  left: calc(clamp(10px, 2.2cqw, 42px) + clamp(5px, .62cqw, 12px) + clamp(12px, 2.1cqw, 42px));
+  bottom: calc(clamp(8px, 2cqh, 30px) + clamp(5px, .62cqw, 12px) + clamp(12px, 2.1cqw, 42px));
+}
+.board:has(> .seal) .footer { min-height: 12cqh; align-items: flex-end; }
+.seal img { display: block; width: 100%; height: 100%; mix-blend-mode: multiply; opacity: 0; }
+.seal[data-stage] img { animation: sealStamp .95s both; }
+.seal[data-stage="rest"] img { animation: none; opacity: .93; }
+@keyframes sealStamp {
+  0% { opacity: 0; transform: scale(2.6) rotate(-16deg); filter: blur(4px); animation-timing-function: cubic-bezier(.6, 0, 1, .6); }
+  18% { opacity: .9; }
+  45% { opacity: 1; transform: scale(1); filter: none; animation-timing-function: ease-out; }
+  53% { transform: scale(.94, .95); }
+  70% { transform: scale(1.02); }
+  100% { opacity: .93; transform: none; }
+}
+/* the block's shadow, closing in under it as it falls */
+.seal::before {
+  content: ''; position: absolute; inset: 6%; border-radius: 6%; background: #2a0d06; opacity: 0;
+  filter: blur(2.2cqh);
+}
+.seal[data-stage="drop"]::before { animation: sealShadow .43s cubic-bezier(.6, 0, 1, .6) both; }
+@keyframes sealShadow { from { opacity: .05; scale: 1.9; translate: 1.5cqh 4cqh; } to { opacity: .55; scale: 1; translate: 0 0; } }
+/* on impact: a ring of dust and a spray of ink */
+.seal::after {
+  content: ''; position: absolute; inset: -12%; border-radius: 50%; opacity: 0;
+  border: .5cqh solid #b3231a55; box-shadow: 0 0 2cqh #b3231a33;
+}
+.seal[data-stage="hit"]::after { animation: sealRing .6s ease-out both; }
+@keyframes sealRing { from { opacity: .9; scale: .7; } to { opacity: 0; scale: 1.7; } }
+.sealSpeck {
+  position: absolute; left: 50%; top: 50%; width: var(--s); aspect-ratio: 1; border-radius: 50%;
+  background: #b3231a; opacity: 0; translate: -50% -50%;
+}
+.seal[data-stage="hit"] .sealSpeck { animation: sealSpeck .55s cubic-bezier(.15, .7, .3, 1) both; }
+@keyframes sealSpeck {
+  0% { opacity: .95; transform: translate(0, 0) scale(1.3); }
+  100% { opacity: 0; transform: translate(var(--x), var(--y)) scale(.4); }
+}
+/* the board jolts under the blow */
+.flagBoard:has(> .seal[data-stage="hit"]), .board:has(> .seal[data-stage="hit"]) { animation: sealJolt .32s ease-out; }
+@keyframes sealJolt {
+  0% { transform: translate(0, .5cqh); } 20% { transform: translate(-.35cqh, -.3cqh); }
+  45% { transform: translate(.25cqh, .15cqh); } 70% { transform: translate(-.1cqh, 0); } 100% { transform: none; }
+}

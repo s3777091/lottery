@@ -205,7 +205,7 @@ class SpriteBatch {
 }
 
 export class FX {
-  constructor() {
+  constructor(poolSize = 6000) {
     this.ps = [];
     this.pool = [];
     this.rockets = [];
@@ -215,7 +215,7 @@ export class FX {
     this.t = 0;
     this.max = 18000;
     // make the particles up front, while the page loads, so the first shell does not stall a frame
-    for (let i = 0; i < 6000; i++) this.pool.push(new Particle());
+    for (let i = 0; i < poolSize; i++) this.pool.push(new Particle());
     sprites();
   }
   // Allocate the display layer and submit its first draw before the video starts.
@@ -405,13 +405,17 @@ export class FX {
     this.flash *= Math.exp(-dt * 3.2);
   }
 
-  draw(ctx) {
+  draw(ctx, useCanvasSprites = false) {
     const spr = SPR, t = this.t, ps = this.ps;
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
     // The restored context resumes drawing on its original layer.
     const gl = this.gl && !this.gl.lost ? this.gl : null;
-    const put = gl ? gl.begin(ctx) : null;
+    // A single shell on the group board fits on the 2D canvas, including its trails.
+    const put = gl ? gl.begin(ctx) : useCanvasSprites ? (color, x, y, size, alpha) => {
+      ctx.globalAlpha = alpha;
+      ctx.drawImage(spr[color], x - size / 2, y - size / 2, size, size);
+    } : null;
     for (let i = 0; put && i < ps.length; i++) {
       const p = ps[i];
       if (p.age < p.delay) continue;

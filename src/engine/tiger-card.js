@@ -1,4 +1,5 @@
-﻿// Crimson tiger edition: a gold-cloisonné tiger on the ember frame, over the reference fan's gilt lacquer,
+﻿import { brandFile } from '../lib/brand';
+// Crimson tiger edition: a gold-cloisonné tiger on the ember frame, over the reference fan's gilt lacquer,
 // with a crimson fire that runs along the frame's edge. Lettering stays in the quiet centre.
 // The canvas carries a small margin (OX, OY) for the edge glow; artwork uses the inner 1360×740 space.
 const OX = 30, OY = 30;
@@ -7,13 +8,13 @@ const TAU = Math.PI * 2, CX = 745, CY = 335;
 const FRAME = [8, 28, 1344, 672];
 // Text box the fire must never reach.
 const QUIET = { l: 510, r: 990, t: 195, b: 480 };
-let frame, art, emitters = [], hull = null, outline = [], glow, wisps, pending;
+let frame, art, emitters = [], panelMask, outline = [], glow, wisps, pending;
 export function loadTigerCardAssets() {
   if (!pending) pending = new Promise(resolve => {
     const image = new Image();
-    image.onload = () => { frame = image; try { emitters = findEmitters(image); hull = findHull(image); outline = findOutline(image); art = armour(image); } catch { emitters = []; } resolve(); };
+    image.onload = () => { frame = image; try { emitters = findEmitters(image); panelMask = makePanelMask(image); outline = findOutline(image); art = armour(image); } catch { emitters = []; } resolve(); };
     image.onerror = () => { pending = undefined; resolve(); };
-    image.src = '/brand/tiger-cloisonne-head-v9.webp';
+    brandFile('/brand/tiger-cloisonne-head-v9.webp').then(src => { image.src = src; });
   });
   return pending;
 }
@@ -36,22 +37,29 @@ function findEmitters(image) {
   for (let k = 0; k < out.length; k += Math.max(1, Math.floor(out.length / 90))) pick.push(out[k]);
   return pick;
 }
-// Casts rays from the centre until they meet the ornament, so the lacquer fills exactly the frame's opening
-// and tucks a little under its rails. Gaps in the ornament fall back to a soft oval.
-function findHull(image) {
-  const w = 680, h = 340, c = document.createElement('canvas'); c.width = w; c.height = h;
-  const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(image, 0, 0, w, h);
-  const a = x.getImageData(0, 0, w, h).data, sx = w / FRAME[2], sy = h / FRAME[3], pts = [];
-  for (let k = 0; k < 120; k++) {
-    const ang = k / 120 * TAU, dx = Math.cos(ang), dy = Math.sin(ang), cap = 1 / Math.hypot(dx / 400, dy / 190);
-    let r = 40;
-    for (; r < cap; r += 2) {
-      const i = Math.round((CX + dx * r - FRAME[0]) * sx), j = Math.round((CY + dy * r - FRAME[1]) * sy);
-      if (i < 0 || j < 0 || i >= w || j >= h || a[(j * w + i) * 4 + 3] > 120) break;
-    }
-    r = Math.min(r, cap) + 10; pts.push([CX + dx * r, CY + dy * r]);
+// Fill the enclosed opening, including the recesses between the tiger's jaw and the flames.
+function makePanelMask(image) {
+  const c = document.createElement('canvas');
+  const w = c.width = FRAME[2] / 2, h = c.height = FRAME[3] / 2;
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(image, 0, 0, w, h);
+  const pixels = ctx.getImageData(0, 0, w, h).data;
+  const mask = ctx.createImageData(w, h), queue = new Uint32Array(w * h);
+  let head = 0, tail = 0;
+  function visit(p) {
+    const alpha = 4 * p + 3;
+    if (mask.data[alpha]) return;
+    mask.data[alpha] = 255; // Overlap the first solid pixel under the metal.
+    if (pixels[alpha] < 100) queue[tail++] = p;
   }
-  return pts;
+  visit(Math.floor((CY - FRAME[1]) / 2) * w + Math.floor((CX - FRAME[0]) / 2));
+  while (head < tail) {
+    const p = queue[head++];
+    if (p % w === 0 || p % w === w - 1 || p < w || p >= w * (h - 1)) return null;
+    visit(p - 1); visit(p + 1); visit(p - w); visit(p + w);
+  }
+  ctx.putImageData(mask, 0, 0);
+  return c;
 }
 // Outer silhouette of the whole ornament, found by casting rays inward from beyond the frame, then smoothed
 // so the aura flows around it instead of tracing every crystal tip.
@@ -78,12 +86,6 @@ function findOutline(image) {
     if (nx * (p.x - ox) + ny * (p.y - oy) < 0) { nx = -nx; ny = -ny; }
     return { x: p.x, y: p.y, nx, ny };
   });
-}
-function panel(x) {
-  x.beginPath();
-  if (hull) hull.forEach(([u, v], i) => i ? x.lineTo(u, v) : x.moveTo(u, v));
-  else x.ellipse(CX, CY, 420, 200, 0, 0, TAU);
-  x.closePath();
 }
 function linear(x, colors, ax, ay, bx, by) {
   const g = x.createLinearGradient(ax, ay, bx, by);
@@ -157,8 +159,15 @@ function lacquer(x) {
 export function tigerWinnerCard(o, scale = 1) {
   const canvas = document.createElement('canvas'); canvas.width = Math.round(TIGER_W * scale); canvas.height = Math.round(TIGER_H * scale);
   const x = canvas.getContext('2d'); x.scale(scale, scale); x.translate(OX, OY);
-  panel(x);
-  x.save(); x.clip(); lacquer(x);
+  x.save();
+  if (!panelMask) {
+    x.beginPath(); x.ellipse(CX, CY, 420, 200, 0, 0, TAU); x.clip();
+  }
+  lacquer(x);
+  if (panelMask) {
+    x.globalCompositeOperation = 'destination-in';
+    x.drawImage(panelMask, FRAME[0], FRAME[1], FRAME[2], FRAME[3]);
+  }
   x.restore();
   drawFrame(x);
   function text(value, y, size, color, max = 440, weight = 700) {
@@ -222,7 +231,8 @@ function armour(image) {
   }
   spots.forEach((e, i) => {
     let dx = e.dx, dy = e.dy - .5; const d = Math.hypot(dx, dy); dx /= d; dy /= d;
-    const room = Math.max(24, (e.y - 6) / Math.max(.2, -dy));
+    const room = Math.min((e.y - 8) / Math.max(.2, -dy), (e.x - 8) / Math.max(.2, -dx));
+    if (room < 24) return;
     const len = Math.min(room, (e.x < 560 ? 46 : 34) + (i * 29) % 36), w = e.x < 560 ? 9 + i % 3 * 2 : 7;
     thorn(x, e.x - dx * 12, e.y - dy * 12, dx, dy, len + 12, w, (i % 2 ? 1 : -1) * len * .16, i % 3 === 0);
   });
@@ -311,6 +321,9 @@ export function tigerEffect(ctx, time, width, height, age, card) {
 export const TIGER_REVEAL = { turn: 1.3, fake: 3.0, cough: 3.4, hold: 3.85, windup: 4.3, roar: 4.85, name: 6.85, calm: 7.3, cooled: 9.6 };
 const R = TIGER_REVEAL;
 const JET = .1, FIRE_D = 700, FIRE_K = 3.2, BLAZE = 1.15;
+const FIRE_END = R.roar + BLAZE, DISSIPATION_STRETCH = 1.5;
+// The fire clearing off the card once the roar stops (the name is left behind it): a stretch the admin can retime.
+export const TIGER_FIRE_FADE = { from: FIRE_END, to: FIRE_END + 1.7 * DISSIPATION_STRETCH };
 const MOUTH = { x: 458, y: 298 }, EYE = { x: 371, y: 168 };
 let hot, cool, smoke;
 const clamp01 = v => v < 0 ? 0 : v > 1 ? 1 : v;
@@ -441,7 +454,7 @@ function branded(ctx, age, heat) {
 }
 function drawRoar(ctx, age, time) {
   const st = tigerRoarStrength(age);
-  const charge = clamp01((age - R.windup) / (R.roar - R.windup)) * (age < R.roar + BLAZE + 1 ? 1 : 0);
+  const charge = clamp01((age - R.windup) / (R.roar - R.windup)) * (1 - smooth((age - FIRE_END) / DISSIPATION_STRETCH));
   const coughGlow = .5 * Math.max(0, 1 - Math.abs(age - R.cough - .05) / .25);
   const m = MOUTH, inner = Math.max(charge * .8, st, coughGlow);
   if (inner > .01) {
@@ -489,11 +502,13 @@ function fire(ctx, age, time, st) {
   sprites();
   cough(ctx, age);
   const charge = clamp01((age - R.windup) / (R.roar - R.windup));
-  if (age < R.windup || age > R.calm + 1.5) return;
-  const m = MOUTH, rate = 150, last = Math.floor((Math.min(age, R.roar + BLAZE) - R.roar) * rate);
+  if (age < R.windup || age > FIRE_END + 1.7 * DISSIPATION_STRETCH) return;
+  const m = MOUTH, rate = 150, last = Math.floor((Math.min(age, FIRE_END) - R.roar) * rate);
+  // Slow the drift and cooling of the remaining puffs once the jet stops.
+  const puffTime = Math.min(age, FIRE_END) + Math.max(0, age - FIRE_END) / DISSIPATION_STRETCH;
   const puffs = [], tail = tailX(age);
   for (let i = Math.max(0, last - 260); i <= last; i++) {
-    const te = R.roar + i / rate, a = age - te;
+    const te = R.roar + i / rate, a = puffTime - te;
     const h1 = hash(i * 3.1), h2 = hash(i * 7.7 + 1), h3 = hash(i * 1.3 + 5), life = 1 + h1 * .7;
     if (a < 0 || a > life) continue;
     const q = a / life, dir = JET + (h2 - .5) * .5;

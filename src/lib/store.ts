@@ -2,9 +2,9 @@ import 'server-only';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import type { Command, Dataset, DrawPlan, EffectId, ListMode, Person, Settings, ShowState, State, Winner } from './types';
-import { EFFECT_IDS, GROUP_DRAW_EFFECTS, LIST_MODES, TIERS, isVideoQuality, plannedCard, plannedEffect, plannedWinnerCount, usesFolkPrint } from './types';
-import { eligiblePeople, selectWinner } from './eligibility';
+import type { Command, Dataset, DrawPlan, EffectId, ListMode, Person, Replacement, Settings, ShowState, State, Winner } from './types';
+import { CARD_DRAW_EFFECTS, GROUP_DRAW_EFFECTS, LIST_MODES, TIERS, isVideoQuality, plannedCard, plannedEffect, plannedWinnerCount, usesFolkPrint } from './types';
+import { eligiblePeople, reelNames, selectReplacement, selectWinner } from './eligibility';
 import { query, transaction, dbEnabled } from './db';
 
 // Where the show lives:
@@ -42,7 +42,7 @@ function legacyDepartment(record: { id?: string; personId?: string }): string {
   const prefix = (record.id || record.personId || '') + ' · ';
   return info.startsWith(prefix) ? info.slice(prefix.length) : info;
 }
-const LEGACY_SETTINGS_KEYS = ['removeWinners', 'departmentLimits', 'winningDepartments', 'winnersPerDraw'];
+const LEGACY_SETTINGS_KEYS = ['removeWinners', 'departmentLimits', 'winningDepartments', 'winnersPerDraw', 'hideWinnerName'];
 const LEGACY_WINNER_KEYS = ['prizeId', 'prizeName'];
 const omit = <T extends object>(o: T, keys: string[]): T => {
   const copy = { ...o } as Record<string, unknown>;
@@ -70,6 +70,9 @@ function normalizeDoc(raw: Record<string, unknown> | null): Doc {
   const lists = (raw.lists as Doc['lists'] | undefined) || { test: raw as Partial<Dataset> as Dataset, real: emptyDataset() };
   const settings = omit({ ...defaultSettings(), ...((raw.settings as Settings) || {}) }, LEGACY_SETTINGS_KEYS);
   if (!isVideoQuality(settings.videoQuality)) settings.videoQuality = '2k';
+  if (settings.revealTiming && Object.hasOwn(settings.revealTiming, 'flag.hold')) {
+    settings.revealTiming = omit(settings.revealTiming, ['flag.hold']);
+  }
   return {
     version: Number(raw.version) || 1,
     mode: raw.mode === 'real' ? 'real' : 'test',
@@ -157,7 +160,7 @@ async function writeDataset(q: Q, mode: ListMode, d: Dataset, prev: Dataset | un
   }
   if (!prev || !same(prev.winners, d.winners)) {
     const keep = new Set(d.winners.map((w) => w.drawId));
-    const had = new Set((prev?.winners || []).map((w) => w.drawId));
+    const had = new Map((prev?.winners || []).map((w) => [w.drawId, w]));
     const removed = prev ? prev.winners.filter((w) => !keep.has(w.drawId)).map((w) => w.drawId) : null;
     if (removed === null) await q('delete from winners where mode = $1', [mode]);
     else if (removed.length) await q('delete from winners where mode = $1 and draw_id = any($2)', [mode, removed]);
@@ -173,6 +176,13 @@ async function writeDataset(q: Q, mode: ListMode, d: Dataset, prev: Dataset | un
          order by t.ord`,
         [mode, JSON.stringify(added)],
       );
+    }
+    for (const w of d.winners) {
+      const old = had.get(w.drawId);
+      if (old && old.personId !== w.personId) {
+        await q('update winners set person_id=$1, name=$2, english_name=$3, department=$4 where mode=$5 and draw_id=$6',
+          [w.personId, w.name, w.englishName, w.department, mode, w.drawId]);
+      }
     }
   }
   if (!prev || !same(prev.excluded, d.excluded)) {
@@ -240,7 +250,7 @@ export async function save(next: State): Promise<State> {
     drawCount: !next.winners.length && !next.excluded.length ? 0 : next.drawCount,
   };
   const updated: Doc = {
-    version: doc.version + 1, mode: doc.mode, settings: next.settings, command: next.command,
+    version: doc.version + 1, mode: doc.mode, settings: omit(next.settings, LEGACY_SETTINGS_KEYS), command: next.command,
     lists: { ...doc.lists, [doc.mode]: dataset },
   };
   await writeDoc(updated, [doc.mode]);
@@ -256,14 +266,11 @@ export async function setMode(mode: ListMode): Promise<State> {
   return toState(updated);
 }
 
-/** Clears the active list (players and results) and restores default settings; the other list is kept. */
-export async function reset(): Promise<State> {
+/** Restores the default settings only; both lists keep their players, results and absentees. */
+export async function resetSettings(): Promise<State> {
   const doc = await readDoc();
-  const updated: Doc = {
-    ...doc, version: doc.version + 1, settings: defaultSettings(), command: null,
-    lists: { ...doc.lists, [doc.mode]: emptyDataset() },
-  };
-  await writeDoc(updated, [doc.mode]);
+  const updated: Doc = { ...doc, version: doc.version + 1, settings: defaultSettings(), command: null };
+  await writeDoc(updated, []);
   return toState(updated);
 }
 
@@ -273,8 +280,13 @@ export async function stateTag(view: string): Promise<string> {
   return `W/"${view}-${s.mode}-${s.version}-${s.drawCount}"`;
 }
 
-export function showState(s: State): ShowState {
+// Only the transient animation needs these names. The occupant of every slot is persisted.
+let flagSamples: { mode: ListMode; time: number; names: Record<string, string[]> } | null = null;
+
+export function showState(s: State, flagTime?: number): ShowState {
   return {
+    ...(flagTime === undefined ? {} : { flag: { time: flagTime, winners: s.winners.filter(w => w.time === flagTime), excluded: s.excluded,
+      passingNames: flagSamples?.mode === s.mode && flagSamples.time === flagTime ? flagSamples.names : {} } }),
     version: s.version,
     mode: s.mode,
     settings: s.settings,
@@ -286,6 +298,23 @@ export function showState(s: State): ShowState {
 
 function secureInt(n: number) {
   return n <= 1 ? 0 : crypto.randomInt(n);
+}
+
+/** Called under the action lock. Keep the slot, prize and round number when replacing its occupant. */
+export async function replaceAbsent(s: State, drawId: string, personId: string): Promise<Replacement | null> {
+  const previous = s.winners.find(w => w.drawId === drawId);
+  if (!previous || previous.personId !== personId) {
+    // A retry after a lost response returns the occupant already selected for this slot (with names for its reel).
+    if (!s.excluded.includes(personId)) return null;
+    return { winner: previous || null, names: previous ? reelNames(s, previous, secureInt) : [] };
+  }
+  const { next, result } = selectReplacement(s, previous, secureInt);
+  await save(next);
+  if (!flagSamples || flagSamples.mode !== s.mode || flagSamples.time !== previous.time) {
+    flagSamples = { mode: s.mode, time: previous.time, names: {} };
+  }
+  flagSamples.names[drawId] = result.names;
+  return result;
 }
 function shuffle<T>(a: T[]): T[] {
   const b = a.slice();
@@ -304,8 +333,9 @@ export function draw(): Promise<DrawPlan | { error: string }> {
     if (!first) return { error: 'Không còn người nào đủ điều kiện để quay.' };
     // Priority: one-off pick for this draw > per-draw script > default mode.
     const planned = plannedEffect(s.settings, s.drawCount).effect;
-    // A group round rolls only between the Pháo Hoa Đêm Xuân clips, the ones that lead into the print.
-    const rollFrom = usesFolkPrint(plannedWinnerCount(s.settings, s.drawCount)) ? GROUP_DRAW_EFFECTS : EFFECT_IDS;
+    // A group round rolls only between the Pháo Hoa Đêm Xuân clips, the ones that lead into the print;
+    // a one-person round rolls between the others.
+    const rollFrom = usesFolkPrint(plannedWinnerCount(s.settings, s.drawCount)) ? GROUP_DRAW_EFFECTS : CARD_DRAW_EFFECTS;
     const effect: EffectId = planned === 'random' ? rollFrom[secureInt(rollFrom.length)] : planned;
     // A one-person reveal uses the card selected for the round.
     const cardColor = plannedCard(s.settings, s.drawCount) ?? TIERS[secureInt(TIERS.length)];

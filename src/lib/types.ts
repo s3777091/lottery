@@ -28,6 +28,9 @@ export interface Winner {
   time: number;
 }
 
+/** The server's result for one place on the group flag. */
+export type Replacement = { winner: Winner | null; names: string[] };
+
 // Each effect clip exists in two encodings; the admin picks which one the show plays (default 2K).
 export type VideoQuality = '2k' | '1080p';
 export const VIDEO_QUALITIES: VideoQuality[] = ['2k', '1080p'];
@@ -37,14 +40,35 @@ export const VIDEO_QUALITY_LABEL: Record<VideoQuality, string> = {
 };
 export const isVideoQuality = (v: unknown): v is VideoQuality => VIDEO_QUALITIES.includes(v as VideoQuality);
 
+/** How a timed stretch of a reveal is played through. */
+export type TimingCurve = 'linear' | 'ease-in' | 'ease-out' | 'ease-in-out';
+export const TIMING_CURVES: TimingCurve[] = ['linear', 'ease-in', 'ease-out', 'ease-in-out'];
+export const TIMING_CURVE_LABEL: Record<TimingCurve, string> = {
+  linear: 'Đều (linear)',
+  'ease-in': 'Nhanh dần (ease-in)',
+  'ease-out': 'Chậm dần (ease-out)',
+  'ease-in-out': 'Chậm – nhanh – chậm (ease-in-out)',
+};
+export const isTimingCurve = (v: unknown): v is TimingCurve => TIMING_CURVES.includes(v as TimingCurve);
+/** The parts of the reveals whose timing the admin can set by hand. */
+export type TimingKey = 'water.name' | 'tiger.fire' | 'rooster.peek' | 'rooster.sun' | 'flag.gap';
+export const TIMING_KEYS: TimingKey[] = ['water.name', 'tiger.fire', 'rooster.peek', 'rooster.sun', 'flag.gap'];
+/** seconds: null keeps the designed length (for the water card it depends on the name). */
+export interface TimingEntry { seconds: number | null; curve: TimingCurve }
+export type RevealTiming = Partial<Record<TimingKey, TimingEntry>>;
+/** Seconds the admin may enter for any timing. */
+export const TIMING_MIN = 0, TIMING_MAX = 30;
+
 export interface Settings {
   videoQuality: VideoQuality;
+  /** Hand-set timing of parts of the card reveals and the group flag. */
+  revealTiming?: RevealTiming;
+  /** Stamp the imperial seal on the group flag once every name is on it (default on). */
+  groupSeal?: boolean;
   departmentWeights?: Record<string, number>;
   title: string;
   subtitle: string;
   effect: EffectMode;
-  /** Keep the winner's name off the last shots of the video; it only appears on the final card. */
-  hideWinnerName?: boolean;
   /** Per-draw effect script: entry i applies to draw number i + 1. Empty string = use `effect`. */
   effectPlan?: EffectPlanEntry[];
   /** Per-draw winner count. Empty entries draw one winner. */
@@ -99,6 +123,7 @@ export interface State extends Dataset {
 
 /** Lightweight view for the projector page. */
 export interface ShowState {
+  flag?: { time: number; winners: Winner[]; excluded: string[]; passingNames: Record<string, string[]> };
   version: number;
   mode: ListMode;
   settings: Settings;
@@ -125,7 +150,7 @@ export const EFFECT_LABEL: Record<EffectMode, string> = {
   'effect2-male': 'Thiên Cung Hội Đăng · Nam',
   'effect3-female': 'Pháo Hoa Đêm Xuân · Nữ',
   'effect3-male': 'Pháo Hoa Đêm Xuân · Nam',
-  alternate: 'Luân phiên cả 6 hiệu ứng',
+  alternate: 'Luân phiên hiệu ứng',
   random: 'Ngẫu nhiên',
 };
 
@@ -151,12 +176,19 @@ export const usesFolkPrint = (winnerCount: number) => winnerCount > 1;
 
 /** Only Pháo Hoa Đêm Xuân has films that carry its clip into the Rước rồng print, so group rounds play only it. */
 export const GROUP_DRAW_EFFECTS: EffectId[] = ['effect3-female', 'effect3-male'];
-export const GROUP_DRAW_CHOICES: (EffectId | 'random')[] = [...GROUP_DRAW_EFFECTS, 'random'];
 
 /** The group-round version of a choice: same Nam/Nữ, Pháo Hoa Đêm Xuân; 'random' stays a roll between the two. */
 export function groupDrawChoice(choice: EffectId | 'random'): EffectId | 'random' {
   if (choice === 'random') return 'random';
   return choice.endsWith('-male') ? 'effect3-male' : 'effect3-female';
+}
+
+/** One-person rounds end on a card: they skip Pháo Hoa Đêm Xuân, whose clip is kept for the group print. */
+export const CARD_DRAW_EFFECTS: EffectId[] = EFFECT_IDS.filter((id) => !GROUP_DRAW_EFFECTS.includes(id));
+
+/** The one-person version of a choice: Pháo Hoa Đêm Xuân becomes a roll between the card effects. */
+export function cardDrawChoice(choice: EffectId | 'random'): EffectId | 'random' {
+  return choice !== 'random' && GROUP_DRAW_EFFECTS.includes(choice) ? 'random' : choice;
 }
 
 /** Return the chosen card for a one-person reveal, or null for a random card. */
@@ -172,16 +204,32 @@ export function plannedCard(settings: Settings, drawCount: number): Tier | null 
 export function plannedEffect(settings: Settings, drawCount: number): { effect: EffectId | 'random'; source: EffectSource } {
   // Group rounds on the Rước rồng print always play Pháo Hoa Đêm Xuân: its films carry the clip into the print.
   // A pick or script naming another effect keeps its Nam/Nữ and moves to Pháo Hoa Đêm Xuân.
+  // One-person rounds never play Pháo Hoa Đêm Xuân: such a pick becomes a roll between the card effects.
   const group = usesFolkPrint(plannedWinnerCount(settings, drawCount));
-  const fit = (choice: EffectId | 'random') => group ? groupDrawChoice(choice) : choice;
+  const fit = (choice: EffectId | 'random') => group ? groupDrawChoice(choice) : cardDrawChoice(choice);
   if (settings.nextEffect && isSingleDrawChoice(settings.nextEffect)) return { effect: fit(settings.nextEffect), source: 'next' };
   const scripted = settings.effectPlan?.[drawCount];
-  if (scripted && isSingleDrawChoice(scripted)) return { effect: fit(scripted), source: 'plan' };
-  const mode = settings.effect;
-  const effect = mode === 'alternate' ? EFFECT_IDS[drawCount % EFFECT_IDS.length] : mode;
-  if (group) {
-    const male = effect === 'random' ? drawCount % 2 === 1 : effect.endsWith('-male');
-    return { effect: male ? 'effect3-male' : 'effect3-female', source: 'default' };
+  const kept = Boolean(scripted && isSingleDrawChoice(scripted) && fit(scripted) !== 'random');
+  return { effect: scriptedEffect(settings, drawCount), source: kept ? 'plan' : 'default' };
+}
+
+/**
+ * The effect the round table shows for a round: its scripted effect, else the default cycle.
+ * Always concrete: only a live pick on the projector can still ask for a random roll.
+ */
+export function scriptedEffect(settings: Settings, drawCount: number): EffectId {
+  const group = usesFolkPrint(plannedWinnerCount(settings, drawCount));
+  const scripted = settings.effectPlan?.[drawCount];
+  if (scripted && isSingleDrawChoice(scripted)) {
+    const fitted = group ? groupDrawChoice(scripted) : cardDrawChoice(scripted);
+    if (fitted !== 'random') return fitted;
   }
-  return { effect, source: 'default' };
+  const mode = settings.effect;
+  if (group) {
+    const effect = mode === 'alternate' ? EFFECT_IDS[drawCount % EFFECT_IDS.length] : mode;
+    const male = effect === 'random' ? drawCount % 2 === 1 : effect.endsWith('-male');
+    return male ? 'effect3-male' : 'effect3-female';
+  }
+  const effect = mode === 'alternate' ? 'random' : cardDrawChoice(mode);
+  return effect === 'random' ? CARD_DRAW_EFFECTS[drawCount % CARD_DRAW_EFFECTS.length] : effect;
 }

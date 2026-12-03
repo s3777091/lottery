@@ -1,146 +1,171 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowRightIcon } from '@radix-ui/react-icons';
-import type { DrawPlan, Winner } from '@/lib/types';
-import { FolkScene, folkFilm, type PrintPhase } from './folk-scene';
-import { playFolkSound, preloadFolkSounds } from './folk-sound';
+import type { DrawPlan, Replacement, RevealTiming, ShowState, Winner } from '@/lib/types';
+import { FolkScene, type PrintPhase } from './folk-scene';
+import { GroupFireworks } from './group-fireworks';
+import { playFolkSound, reelStop, reelTick } from './folk-sound';
+import { cellFireworks, rowBurn } from '@/engine/row-burn';
+import { NameReel } from './name-reel';
 import styles from './folk.module.css';
 
 type Props = {
   plan: DrawPlan;
-  absentIds: string[];
-  pending: boolean;
-  onAbsent: (winner: Winner) => void;
+  onReplace: (winner: Winner) => Promise<Replacement | null>;
+  onBusyChange?: (busy: boolean) => void;
+  flag?: ShowState['flag'];
   onNext: () => void;
   printPhase: PrintPhase;
   onPrintEnd: () => void;
   muted?: boolean;
+  /** Settings.revealTiming: how fast the names come onto the flag. */
+  timing?: RevealTiming;
+  /** Settings.groupSeal: stamp the imperial seal once every name is on the flag. */
+  seal?: boolean;
 };
 
-export function GroupResults({ plan, pending, absentIds, onAbsent, onNext, printPhase, onPrintEnd, muted = false }: Props) {
-  const art = plan.folkPrint ?? 'ruoc-rong';
-  // On the flag the board is drawn like a lottery, row by row from the top: the department, then the name.
-  const staged = folkFilm(art, plan.effect) !== null;
-  const reveal = useStagedReveal(plan.winners.length, staged && printPhase === 'result', staged, muted);
-  const scrollRef = useRef<HTMLDivElement>(null);
-  const reels = useMemo(() => departmentReels(plan), [plan]);
-  const nameReels = useMemo(() => personReels(plan), [plan]);
-
-  // Keep the row being drawn in view when the list is longer than the flag.
-  const focusRow = reveal.depts - 1;
+export function GroupResults({ plan, flag, onReplace, onBusyChange, onNext, printPhase, onPrintEnd, muted = false, timing, seal = true }: Props) {
+  const [landed, setLanded] = useState(0);
+  const [slots, setSlots] = useState<Record<string, Winner | null>>({});
+  const [pending, setPending] = useState(false);
+  const [change, setChange] = useState<{ id: string; result: Replacement } | null>(null);
+  // the name cell spinning as a lottery reel (its content height, kept while it spins)
+  const [reel, setReel] = useState<{ height: number } | null>(null);
+  const landReel = useRef<(() => void) | null>(null);
+  const locked = useRef(false);
+  const burnAudio = useRef<HTMLAudioElement | null>(null);
+  const burning = useRef<ReturnType<typeof rowBurn> | null>(null);
+  const silent = useRef(muted);
   useEffect(() => {
-    if (!staged || focusRow < 0) return;
-    scrollRef.current?.querySelector(`[data-row="${focusRow}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-  }, [staged, focusRow]);
+    silent.current = muted;
+    if (burnAudio.current) burnAudio.current.muted = muted;
+  }, [muted]);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const total = plan.winners.length * 2;
+  const done = landed === total;
 
-  const action = (winner: Winner) => absentIds.includes(winner.drawId)
-    ? <span className={styles.absent}>Đã báo vắng</span>
-    : <button type="button" className={styles.mark} aria-label={`Báo vắng ${winner.name}`} disabled={pending} onClick={() => onAbsent(winner)}>Vắng mặt</button>;
-  return <FolkScene art={art} effect={plan.effect} phase={printPhase} muted={muted} onFinish={onPrintEnd}>
-    <div className={styles.content} data-staged={staged || undefined} data-done={reveal.done || undefined}
-      style={{ '--roll': `${reveal.rollMs}ms`, '--land': `${reveal.landMs}ms` } as CSSProperties}>
+  // An administrator can report an absence from another screen while this flag is on stage.
+  useEffect(() => {
+    if (!done || !flag || flag.time !== plan.winners[0]?.time || locked.current) return;
+    const excluded = new Set(flag.excluded);
+    for (const original of plan.winners) {
+      const id = original.drawId;
+      const current = Object.hasOwn(slots, id) ? slots[id] : original;
+      if (!current || !excluded.has(current.personId)) continue;
+      const winner = flag.winners.find(w => w.drawId === id) || null;
+      if (winner?.personId === current.personId) continue;
+      locked.current = true;
+      setPending(true);
+      onBusyChange?.(true);
+      setChange({ id, result: { winner, names: flag.passingNames?.[id] || [] } });
+      break;
+    }
+  }, [done, flag, slots, plan.winners, onBusyChange]);
+
+  async function report(winner: Winner) {
+    if (locked.current) return;
+    locked.current = true;
+    setPending(true);
+    onBusyChange?.(true);
+    const result = await onReplace(winner).catch(() => null);
+    if (result) setChange({ id: winner.drawId, result });
+    else { locked.current = false; setPending(false); onBusyChange?.(false); }
+  }
+
+  useEffect(() => {
+    if (!change) return;
+    const { id, result } = change;
+    const row = scrollRef.current?.querySelector<HTMLElement>(`[data-slot="${CSS.escape(id)}"]`);
+    row?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    const finish = () => {
+      setSlots(previous => ({ ...previous, [id]: result.winner }));
+      setChange(null); setReel(null); setPending(false);
+      locked.current = false;
+      onBusyChange?.(false);
+    };
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) { finish(); return; }
+    if (!silent.current) burnAudio.current = playFolkSound('burn', .78);
+    // the name burns off the board (heat 0.4 s, then the fire crosses the cell in 1.2 s); then the cell spins as a
+    // reel of names that stops on the new winner, and fireworks burst out of it
+    const cell = row?.querySelector<HTMLElement>('th');
+    const fire = cell ? rowBurn(cell, { ignite: .4, run: 1.2 }) : null;
+    burning.current = fire;
+    const burnMs = 1700;
+    landReel.current = () => {
+      landReel.current = null;
+      fire?.release(); burning.current = null;
+      if (!silent.current) reelStop(.85);
+      if (cell) cellFireworks(cell, (name: string) => {
+        if (silent.current) return;
+        if (name === 'launch') playFolkSound('launch', .38);
+        else playFolkSound('burst', .62);
+      });
+      finish();
+    };
+    const timer = window.setTimeout(() => {
+      if (!result.winner || !cell) { fire?.release(); burning.current = null; landReel.current = null; finish(); return; }
+      const box = getComputedStyle(cell);
+      const height = cell.clientHeight - parseFloat(box.paddingTop) - parseFloat(box.paddingBottom);
+      setReel({ height: Math.max(16, height) });
+    }, burnMs);
+    return () => {
+      clearTimeout(timer); burnAudio.current?.pause(); burnAudio.current = null;
+      landReel.current = null;
+      // a finished fire keeps fading on its own; one cut short goes at once
+      if (burning.current === fire) { fire?.stop(); burning.current = null; }
+    };
+  }, [change, onBusyChange]);
+
+  // the reel shows over the scorch, no longer masked by the fire
+  useLayoutEffect(() => {
+    if (reel) burning.current?.unmask();
+  }, [reel]);
+
+  return <FolkScene art={plan.folkPrint ?? 'ruoc-rong'} effect={plan.effect} phase={printPhase} muted={muted} onFinish={onPrintEnd}
+    sealed={seal && done && printPhase === 'result'}>
+    <div className={styles.content} data-staged data-done={done || undefined}>
       <header className={styles.heading}>
         <h2 id="group-heading">Người trúng thưởng</h2>
         <span>{plan.winners.length} người</span>
       </header>
       <div className={styles.scroll} ref={scrollRef} role="region" tabIndex={0} aria-label="Danh sách người trúng" data-winner-scroll>
-        <table><thead><tr><th scope="col">STT</th><th scope="col">Phòng ban</th><th scope="col">Họ và tên</th><th scope="col" aria-label="Điểm danh" /></tr></thead>
-          <tbody>{plan.winners.map((winner, i) => {
-            const department = winner.department || '—';
-            const named = i < reveal.named;
-            return <tr key={winner.drawId} data-row={i} style={{ '--i': Math.min(i, 12) } as CSSProperties}>
+        <table><thead><tr><th scope="col">STT</th><th scope="col">Phòng ban</th><th scope="col">Người trúng</th><th scope="col" aria-label="Điểm danh" /></tr></thead>
+          <tbody>{plan.winners.map((original, i) => {
+            const id = original.drawId;
+            const winner = Object.hasOwn(slots, id) ? slots[id] : original;
+            const name = winner?.englishName?.trim() || winner?.name;
+            const changing = change?.id === id;
+            // as the reel starts, the department is drawn first: the new winner's department stamps into its cell
+            const spinning = changing && reel && change.result.winner ? change.result.winner : null;
+            const department = (spinning || winner)?.department?.trim() || '—';
+            return <tr key={id} data-slot={id}>
               <td>{String(i + 1).padStart(2, '0')}</td>
-              <td className={styles.department}>{i < reveal.landed ? department
-                : i < reveal.depts ? <span className={styles.reel} aria-hidden="true">
-                    <span className={styles.reelStrip}>{reels[i].map((d, k) => <span key={k}>{d}</span>)}<span>{department}</span></span>
-                  </span>
-                : <span className={styles.pending} aria-hidden="true">· · ·</span>}</td>
-              <th scope="row" className={styles.name} data-covered={!named || undefined}>
-                <span className={styles.nameText} aria-hidden={!named || undefined}>{winner.name}{winner.englishName && <small>{winner.englishName}</small>}</span>
-                {staged && !named && <span className={styles.nameReel} aria-hidden="true">
-                  {i < reveal.names
-                    // a run of other names that slows down and stops on the winner
-                    ? <span className={styles.reelStrip}>{nameReels[i].map((n, k) => <span key={k}>{n}</span>)}<span>{winner.name}</span></span>
-                    : <span className={styles.pending}>? ? ?</span>}
-                </span>}
+              <td data-landed={landed > i * 2}><span data-target key={spinning || Object.hasOwn(slots, id) ? `new:${department}` : 'first'}
+                className={spinning ? styles.replacementName : undefined}>{department}</span></td>
+              <th scope="row" data-landed={landed > i * 2 + 1}>
+                {changing && reel && change.result.winner ? <NameReel names={change.result.names} height={reel.height}
+                  final={reelLabel(change.result.winner)} onTick={slow => { if (!silent.current) reelTick(.5, slow); }}
+                  onStop={() => landReel.current?.()} /> : <>
+                  <span data-target key={winner?.personId} className={Object.hasOwn(slots, id) ? styles.replacementName : undefined}>{name || 'Chưa có người thay thế'}</span>
+                  {winner && name !== winner.name && <small>{winner.name}</small>}
+                </>}
               </th>
-              <td>{reveal.done && action(winner)}</td>
+              <td>{done && (winner ? <button type="button" className={styles.mark} aria-label={`Báo vắng ${winner.name}`} disabled={pending} onClick={() => report(winner)}>Vắng mặt</button> : <span className={styles.absent}>Đã báo vắng</span>)}</td>
             </tr>;
           })}</tbody>
         </table>
       </div>
-      <footer className={styles.footer} inert={!reveal.done}>
-        <span role="status">{absentIds.length > 0 && `${absentIds.length} người đã báo vắng`}</span>
-        <button className={styles.next} type="button" disabled={pending || !reveal.done} onClick={onNext}>Quay tiếp <ArrowRightIcon aria-hidden="true" /></button>
+      <footer className={styles.footer} inert={!done}>
+        <button className={styles.next} type="button" disabled={pending || !done} onClick={onNext}>Quay tiếp <ArrowRightIcon aria-hidden="true" /></button>
       </footer>
     </div>
+    {printPhase === 'result' && !done && <GroupFireworks scrollRef={scrollRef} total={total} onLand={setLanded} muted={muted} timing={timing} />}
   </FolkScene>;
 }
 
-/** Other people's names for each row's reel to run through before it stops on the winner. */
-function personReels(plan: DrawPlan): string[][] {
-  const pool = [...new Set([...plan.candidates, ...plan.winners].map((p) => p.name).filter(Boolean))];
-  return plan.winners.map((winner, i) => {
-    const others = pool.filter((name) => name !== winner.name);
-    const from = others.length ? others : [winner.name];
-    return Array.from({ length: 8 }, (_, k) => from[(i * 7 + k * 5 + k * k) % from.length]);
-  });
-}
-
-/** A few other departments for each row's reel to run through before it stops on the real one. */
-function departmentReels(plan: DrawPlan): string[][] {
-  const pool = [...new Set([...plan.candidates, ...plan.winners].map((p) => p.department).filter(Boolean))];
-  if (pool.length === 0) pool.push('—');
-  return plan.winners.map((_, i) => Array.from({ length: 8 }, (_, k) => pool[(i * 5 + k * 3 + k * k) % pool.length]));
-}
-
-// depts / landed: department reels started / stopped. names / named: name reels started / stopped on the winner.
-type Reveal = { depts: number; landed: number; names: number; named: number; done: boolean; rollMs: number; landMs: number };
-
-/**
- * The lottery pace of the board, one row at a time from the top: the row's department spins and stops with a drum hit,
- * then its name spins and stops on the winner with a louder hit, then the next row. A drum roll opens it, a gong closes it.
- * The rows share about 18 s, however many there are (each row between 0.8 s and 2.6 s).
- */
-function useStagedReveal(count: number, active: boolean, staged: boolean, muted: boolean): Reveal {
-  const rowStep = Math.round(Math.min(2600, Math.max(800, 18000 / Math.max(1, count))));
-  const rollMs = Math.round(Math.min(900, rowStep * .35));
-  const landMs = Math.round(Math.min(1200, rowStep * .45));
-  const gap = Math.round(rowStep * .06);
-  const [state, setState] = useState({ depts: 0, landed: 0, names: 0, named: 0, done: false });
-  const mutedRef = useRef(muted);
-  useEffect(() => { mutedRef.current = muted; }, [muted]);
-  useEffect(() => { if (staged) preloadFolkSounds(); }, [staged]);
-
-  useEffect(() => {
-    if (!active) return;
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      setState({ depts: count, landed: count, names: count, named: count, done: true });
-      return;
-    }
-    const sound = (name: 'tung' | 'roll' | 'gong', volume: number) => mutedRef.current ? null : playFolkSound(name, volume);
-    const timers: number[] = [];
-    const at = (ms: number, fn: () => void) => timers.push(window.setTimeout(fn, ms));
-    // The flag's gong rings first while the heading is stamped, then a drum roll leads into the first row.
-    let roll: HTMLAudioElement | null = null;
-    at(900, () => { roll = sound('roll', .8); });
-    const start = 2100;
-    for (let i = 0; i < count; i++) {
-      const row = start + i * rowStep;
-      at(row, () => setState((s) => ({ ...s, depts: i + 1 })));
-      at(row + rollMs, () => {
-        if (i === 0) roll?.pause();
-        setState((s) => ({ ...s, landed: i + 1 }));
-        sound('tung', .4);
-      });
-      at(row + rollMs + gap, () => setState((s) => ({ ...s, names: i + 1 })));
-      at(row + rollMs + gap + landMs, () => { setState((s) => ({ ...s, named: i + 1 })); sound('tung', .85); });
-    }
-    at(start + (count - 1) * rowStep + rollMs + gap + landMs + 450, () => { sound('gong', .9); setState((s) => ({ ...s, done: true })); });
-    return () => { timers.forEach(clearTimeout); roll?.pause(); };
-  }, [active, count, rowStep, rollMs, landMs, gap]);
-
-  if (!staged) return { depts: count, landed: count, names: count, named: count, done: true, rollMs, landMs };
-  return { ...state, rollMs, landMs };
+// how a winner shows in the name cell: the English name, with the full name under it when they differ
+function reelLabel(winner: Winner) {
+  const label = winner.englishName?.trim() || winner.name;
+  return { label, sub: label !== winner.name ? winner.name : undefined };
 }

@@ -1,0 +1,42 @@
+/* Screen test pattern. It sits inside .show, so it carries the same correction as the show itself. */
+.check { position: absolute; inset: 0; z-index: 60; background: #000; color: #fff; font-family: var(--ui); }
+.edge { position: absolute; inset: 0; border: max(2px, calc(6 * var(--u, 1px))) dashed #38c6ff; pointer-events: none; }
+.stage {
+  position: absolute; outline: max(2px, calc(4 * var(--u, 1px))) solid #f6c96a; outline-offset: -1px;
+  background-image: linear-gradient(#ffffff26 1px, transparent 1px), linear-gradient(90deg, #ffffff26 1px, transparent 1px);
+  background-position: 0 0;
+}
+.circle, .dot {
+  position: absolute; border-radius: 50%; border: max(2px, calc(5 * var(--u, 1px))) solid #fff; pointer-events: none;
+}
+.circle { left: 50%; top: 50%; translate: -50% -50%; box-shadow: inset 0 0 0 calc(40 * var(--u, 1px)) #f6c96a1f; }
+.dot { border-color: #38c6ff; }
+.panel {
+  position: absolute; left: 50%; top: 50%; translate: -50% -50%; width: 42%;
+  padding: calc(28 * var(--u, 1px)); border-radius: calc(16 * var(--u, 1px));
+  background: #06081ae6; border: 1px solid #f6c96a66; text-align: center;
+  font-size: max(12px, calc(20 * var(--u, 1px))); line-height: 1.45;
+}
+.panel strong { display: block; color: #fff1c2; font: 700 max(16px, calc(34 * var(--u, 1px)))/1.2 var(--serif); }
+.panel p { margin: .6em 0; color: #f8efe0cc; }
+.panel dl { display: grid; grid-template-columns: auto auto; gap: .2em 1em; justify-content: center; margin: .8em 0; text-align: left; }
+.panel dt { color: #f6c96a; }
+.panel dd { margin: 0; font-variant-numeric: tabular-nums; }
+.keys kbd { color: #06081a; background: #fff1c2; border-radius: .3em; padding: 0 .4em; font: 700 .9em var(--ui); }
+
+/* the measurement */
+.measure { margin: .4em auto .2em; font-size: max(13px, calc(20 * var(--u, 1px))); padding: .55em 1.4em; border-radius: .7em; }
+.run { position: absolute; inset: 0; width: 100%; height: 100%; }
+.running { position: absolute; left: 0; right: 0; bottom: 6%; margin: 0; text-align: center; color: #f8efe0b3; font-size: max(14px, calc(26 * var(--u, 1px))); letter-spacing: .08em; }
+.corner {
+  position: absolute; display: grid; place-items: center; box-sizing: border-box;
+  border: max(2px, calc(5 * var(--u, 1px))) solid #38c6ff; color: #38c6ff; font: 800 1em/1 var(--ui);
+}
+.result { left: auto; right: 3%; translate: 0 -50%; width: min(54%, calc(1100 * var(--u, 1px))); max-height: 86%; overflow: auto; z-index: 1; }
+.warn { color: #ffcf8a !important; }
+.ask { color: #fff1c2 !important; font-weight: 700; }
+.steps { margin: .2em auto .8em; padding-left: 1.4em; text-align: left; max-width: 46em; }
+.steps li { margin: .25em 0; }
+.actions { display: flex; gap: .8em; justify-content: center; flex-wrap: wrap; }
+.actions :global(.btn) { font-size: max(13px, calc(19 * var(--u, 1px))); padding: .55em 1.2em; border-radius: .7em; }
+.link { border: 0; background: none; padding: 0; color: #38c6ff; text-decoration: underline; font: inherit; cursor: pointer; }
