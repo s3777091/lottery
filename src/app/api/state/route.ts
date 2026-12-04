@@ -69,6 +69,14 @@ export async function PUT(req: Request) {
     while (end > 0 && plan[end - 1] === '') end--;
     body.settings.effectPlan = plan.slice(0, end);
   }
+  for (const key of ['ledLeft', 'ledRight'] as const) {
+    const text = body.settings?.[key];
+    if (text === undefined) continue;
+    if (typeof text !== 'string' || text.length > 300) {
+      return NextResponse.json({ error: 'Chữ màn LED phụ tối đa 300 ký tự.' }, { status: 400 });
+    }
+    body.settings![key] = text.replace(/\r\n?/g, '\n').trim();
+  }
   if (body.settings?.groupSeal !== undefined && typeof body.settings.groupSeal !== 'boolean') {
     return NextResponse.json({ error: 'Giá trị con dấu không hợp lệ.' }, { status: 400 });
   }
@@ -124,8 +132,9 @@ function cleanTiming(value: unknown): RevealTiming | null {
     const { seconds, curve } = entry as { seconds?: unknown; curve?: unknown };
     if (seconds !== null && (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < TIMING_MIN || seconds > TIMING_MAX)) return null;
     if (!isTimingCurve(curve)) return null;
-    if (seconds === null && curve === 'linear') continue;
-    out[key as TimingKey] = { seconds: seconds === null ? null : Math.round(seconds * 100) / 100, curve };
+    const pace = key === 'flag.nameDelay' || key === 'flag.replacementDelay' ? 'linear' : curve;
+    if (seconds === null && pace === 'linear') continue;
+    out[key as TimingKey] = { seconds: seconds === null ? null : Math.round(seconds * 100) / 100, curve: pace };
   }
   return out;
 }

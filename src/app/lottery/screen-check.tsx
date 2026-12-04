@@ -11,7 +11,7 @@
 // the last step asks the person looking at the wall: are all four corner numbers there, and is the ball round? The
 // buttons (or the arrow keys) reshape the show until it is, and the show keeps that shape on this machine.
 import { useEffect, useRef, useState } from 'react';
-import { OVERLAY_KEY, SCREEN_KEY, fitScreen, screenAspect, setOverlayWidth, setScreenAspect, storedOverlayWidth, type ScreenFit } from '@/lib/screen';
+import { OVERLAY_KEY, SCREEN_KEY, WALL_KEY, fitScreen, screenAspect, setOverlayWidth, setScreenAspect, storedOverlayWidth, type ScreenFit } from '@/lib/screen';
 import { machineQuality } from '@/lib/quality';
 import styles from './screen-check.module.css';
 
@@ -45,7 +45,7 @@ export function ScreenCheck() {
   useEffect(() => {
     const update = () => setInfo(read());
     // a shape saved in Admin (another tab) applies at once
-    const onStorage = (e: StorageEvent) => { if (e.key === SCREEN_KEY || e.key === OVERLAY_KEY) window.dispatchEvent(new Event('resize')); };
+    const onStorage = (e: StorageEvent) => { if (e.key === SCREEN_KEY || e.key === OVERLAY_KEY || e.key === WALL_KEY) window.dispatchEvent(new Event('resize')); };
     update();
     window.addEventListener('resize', update);
     window.addEventListener('storage', onStorage);

@@ -197,7 +197,6 @@
 }
 .reelStrip { display: block; will-change: transform; }
 .reelItem { display: flex; flex-direction: column; justify-content: center; overflow: hidden; white-space: nowrap; }
-.reelItem[data-final] { justify-content: flex-start; }
 
 /* The imperial seal, stamped by the foot of the flag once every name is on the board: it drops from above, slams
    onto the cloth (the board jolts, ink specks fly, a ring of dust spreads) and stays as a print in the cloth. */

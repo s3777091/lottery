@@ -1,0 +1,40 @@
+/* A side LED: tall and narrow (1,92 × 4,48 m is 0,43 : 1). Every size follows the panel itself (container units),
+   so the same text fills a side LED of any size. */
+.panel {
+  position: fixed; top: 0; bottom: 0; z-index: 1; overflow: hidden;
+  transform-origin: 0 0; container-type: size;
+  background: radial-gradient(120% 60% at 50% 50%, #3a0d0b 0%, #1a0605 55%, #070203 100%);
+  text-align: center;
+}
+.inner {
+  position: relative; height: 100%; box-sizing: border-box; padding: 8cqh 9cqw;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6cqh;
+}
+.glow {
+  position: absolute; inset: -20%; pointer-events: none;
+  background: radial-gradient(40% 30% at 50% 50%, rgba(255, 170, 60, .22), transparent 70%);
+  animation: breathe 7s ease-in-out infinite alternate;
+}
+.rule {
+  position: relative; display: block; width: 62%; height: max(2px, .5cqh);
+  background: linear-gradient(90deg, transparent, #f6c96a 30%, #fff1c2 50%, #f6c96a 70%, transparent);
+  opacity: .85;
+}
+.text { position: relative; display: flex; flex-direction: column; align-items: center; gap: 2.4cqh; width: 100%; }
+/* words never break (led-sides.tsx shrinks a line whose longest word is too wide) */
+.text p { margin: 0; width: 100%; overflow: hidden; overflow-wrap: normal; }
+.main {
+  font-family: var(--serif); font-weight: 900; font-size: 15cqw; line-height: 1.08; letter-spacing: .03em;
+  background: linear-gradient(100deg, #b9761c 0%, #f3ad34 22%, #ffe08a 38%, #fffbe6 50%, #ffe08a 62%, #f3ad34 78%, #b9761c 100%);
+  background-size: 260% 100%;
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+  filter: drop-shadow(0 0 2.6cqw rgba(255, 160, 50, .5));
+  animation: shine 6s linear infinite;
+}
+.sub {
+  font-family: var(--brush, var(--serif)); font-weight: 700; font-size: 8.5cqw; line-height: 1.2;
+  color: #fff1c2; text-shadow: 0 0 2cqw rgba(255, 170, 60, .6);
+}
+@keyframes shine { from { background-position: 100% 0; } to { background-position: -160% 0; } }
+@keyframes breathe { from { opacity: .55; transform: scale(.96); } to { opacity: 1; transform: scale(1.04); } }
+@media (prefers-reduced-motion: reduce) { .main, .glow { animation: none; } }

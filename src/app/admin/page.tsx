@@ -8,7 +8,8 @@ import { useCallback, useEffect, useId, useMemo, useState } from 'react';
 import type { CardPlanEntry, EffectPlanEntry, ListMode, RevealTiming, Settings, Person, State, Tier, TimingCurve, TimingKey, VideoQuality } from '@/lib/types';
 import { TIMING_CURVES, TIMING_CURVE_LABEL, TIMING_MAX, TIMING_MIN, LIST_LABEL, LIST_MODES, EFFECT_LABEL, GROUP_DRAW_EFFECTS, CARD_DRAW_EFFECTS, TIERS, TIER_LABEL, VIDEO_QUALITIES, cardDrawChoice, groupDrawChoice, scriptedEffect, isSingleDrawChoice, isTier, isWinnerCount, usesFolkPrint } from '@/lib/types';
 import { TIMING_STRETCHES } from '@/engine/winner-card';
-import { FLAG_GAP } from '../lottery/group-fireworks';
+import { FLAG_GAP, FLAG_NAME_DELAY } from '../lottery/group-fireworks';
+import { FLAG_REPLACEMENT_DELAY } from '../lottery/group-results';
 import { brandUrl } from '@/lib/brand';
 import { clearPackage, clipFiles, downloadPackage, packageStatus, type PackageStatus } from '@/lib/clips';
 import { ScreenSetting } from './screen-setting';
@@ -395,21 +396,43 @@ function ShowTab({ state, onChange, say }: { state: State; onChange: (s: State) 
         <h2>Cài đặt</h2>
         <EffectPackage fallback={state.settings.videoQuality || '2k'} />
         <ScreenSetting />
-        <fieldset className="department-settings" disabled={saving}>
-          <legend>Tiêu đề màn chiếu</legend>
-          <form className="show-title-settings" onSubmit={(e) => {
-            e.preventDefault();
-            void saveSettings({ title: settings.title, subtitle: settings.subtitle }, 'Đã lưu tiêu đề màn chiếu.');
-          }}>
-            <label htmlFor="show-title">Tiêu đề</label>
-            <input id="show-title" value={settings.title} onChange={(e) => setSettings({ ...settings, title: e.target.value })} />
-            <label htmlFor="show-subtitle">Dòng phụ</label>
-            <input id="show-subtitle" value={settings.subtitle} onChange={(e) => setSettings({ ...settings, subtitle: e.target.value })} />
-            <button type="submit" className="btn gold small icon-only" aria-label="Lưu tiêu đề màn chiếu" title="Lưu tiêu đề màn chiếu">
-              <SaveIcon />
-            </button>
-          </form>
-        </fieldset>
+        <form className="show-title-settings" aria-labelledby="show-content-title" onSubmit={(e) => {
+          e.preventDefault();
+          void saveSettings({ title: settings.title, subtitle: settings.subtitle, ledLeft: settings.ledLeft ?? '', ledRight: settings.ledRight ?? '' }, 'Đã lưu tiêu đề màn chiếu.');
+        }}>
+          <fieldset disabled={saving}>
+            <div className="show-content-header">
+              <h2 id="show-content-title">Tiêu đề màn chiếu</h2>
+              <button type="submit" className="btn small" aria-label="Lưu tiêu đề màn chiếu"><SaveIcon /> Lưu nội dung</button>
+            </div>
+            <div className="show-content-fields">
+              <label htmlFor="show-title">Tiêu đề
+                <input id="show-title" value={settings.title} onChange={(e) => setSettings({ ...settings, title: e.target.value })} />
+              </label>
+              <label htmlFor="show-subtitle">Dòng phụ
+                <input id="show-subtitle" value={settings.subtitle} onChange={(e) => setSettings({ ...settings, subtitle: e.target.value })} />
+              </label>
+            </div>
+            <div className="show-led-fields">
+              {(['ledLeft', 'ledRight'] as const).map((key) => {
+                const left = key === 'ledLeft';
+                const value = settings[key] ?? '';
+                const id = left ? 'show-led-left' : 'show-led-right';
+                return <div className="show-led-editor" key={key}>
+                  <label htmlFor={id}>
+                    <span className={left ? 'led-position left' : 'led-position right'} aria-hidden="true"><i /><i /><i /></span>
+                    Chữ LED phụ {left ? 'trái' : 'phải'}
+                  </label>
+                  <textarea id={id} rows={2} maxLength={300} value={value} aria-describedby="show-led-hint"
+                    placeholder={left ? 'Nhập tên công ty…' : 'Nhập tên sự kiện…'}
+                    onChange={(e) => setSettings({ ...settings, [key]: e.target.value })} />
+                  <small aria-hidden="true">{value.length} / 300</small>
+                </div>;
+              })}
+            </div>
+            <p className="muted" id="show-led-hint">Ô nào để trống sẽ dùng tiêu đề và dòng phụ cho LED bên đó.</p>
+          </fieldset>
+        </form>
         <DrawPlanEditor state={state} settings={settings} setSettings={setSettings} saving={saving}
           onSave={() => saveSettings({
             effectPlan: settings.effectPlan ?? [],
@@ -696,23 +719,27 @@ function DrawPlanEditor({ state, settings, setSettings, saving, onSave }: {
 
 /* ---------------- Hand-set reveal timing ---------------- */
 type TimingTarget = Tier | 'flag';
-const TIMING_TARGETS: { id: TimingTarget; label: string; art: string; description: string }[] = [
-  { id: 'water', label: 'Thủy Dương', art: '/brand/tidal-goat-abstract-v2.webp', description: 'Tên hiện sau khi băng vỡ' },
-  { id: 'tiger', label: 'Hỏa Hổ', art: '/brand/tiger-cloisonne-head-v9.webp', description: 'Lửa tan để lộ tên' },
-  { id: 'rooster', label: 'Ngọc Kê', art: '/brand/rooster-pearl-sun-v1.webp', description: 'Mặt trời mọc sau mây' },
-  { id: 'flag', label: 'Cờ Rước rồng', art: '/brand/dong-ho-ruoc-rong-v2.webp', description: 'Tên nhiều người lần lượt hiện trên cờ' },
+const TIMING_TARGETS: { id: TimingTarget; label: string; art: string }[] = [
+  { id: 'water', label: 'Thủy Dương', art: '/brand/tidal-goat-abstract-v2.webp' },
+  { id: 'tiger', label: 'Hỏa Hổ', art: '/brand/tiger-cloisonne-head-v9.webp' },
+  { id: 'rooster', label: 'Ngọc Kê', art: '/brand/rooster-pearl-sun-v1.webp' },
+  { id: 'flag', label: 'Cờ Rước rồng', art: '/brand/dong-ho-ruoc-rong-v2.webp' },
 ];
-const TIMING_ROWS: { key: TimingKey; target: TimingTarget; label: string; hint: string }[] = [
-  { key: 'water.name', target: 'water', label: 'Chữ tên trúng thưởng nổi lên', hint: 'Từ chữ cái đầu tiên đến khi cả tên hiện xong' },
-  { key: 'tiger.fire', target: 'tiger', label: 'Lửa tan, lộ tên', hint: 'Từ lúc hổ ngừng phun lửa đến khi lửa tan hết' },
-  { key: 'rooster.peek', target: 'rooster', label: 'Mặt trời hé lần đầu', hint: 'Mặt trời nhú lên sau mây rồi lặn lại' },
-  { key: 'rooster.sun', target: 'rooster', label: 'Mặt trời mọc, lộ tên', hint: 'Từ lúc mặt trời mọc đến khi tên hiện đủ' },
-  { key: 'flag.gap', target: 'flag', label: 'Thời gian xuất hiện tên tiếp theo', hint: 'Khoảng chờ trước mỗi cặp pháo (phòng ban + tên); nhịp làm khoảng chờ đổi dần theo danh sách' },
+const TIMING_ROWS: { key: TimingKey; target: TimingTarget; label: string; fixedPace?: boolean }[] = [
+  { key: 'water.name', target: 'water', label: 'Chữ tên hiện dần' },
+  { key: 'tiger.fire', target: 'tiger', label: 'Lửa tan, lộ tên' },
+  { key: 'rooster.peek', target: 'rooster', label: 'Mặt trời hé lần đầu' },
+  { key: 'rooster.sun', target: 'rooster', label: 'Mặt trời mọc, lộ tên' },
+  { key: 'flag.gap', target: 'flag', label: 'Chờ người tiếp theo' },
+  { key: 'flag.nameDelay', target: 'flag', label: 'Từ phòng ban đến tên', fixedPace: true },
+  { key: 'flag.replacementDelay', target: 'flag', label: 'Vắng mặt · Phòng ban đến tên', fixedPace: true },
 ];
 const seconds = (v: number) => v.toLocaleString('vi-VN', { maximumFractionDigits: 2 });
 // The designed length of a part, or null when it depends on the name's length.
 function designedSeconds(key: TimingKey): number | null {
   if (key === 'flag.gap') return FLAG_GAP;
+  if (key === 'flag.nameDelay') return FLAG_NAME_DELAY;
+  if (key === 'flag.replacementDelay') return FLAG_REPLACEMENT_DELAY;
   const stretch = (TIMING_STRETCHES as Record<string, { from: number; to: number | null }>)[key];
   return stretch?.to == null ? null : Math.round((stretch.to - stretch.from) * 100) / 100;
 }
@@ -737,19 +764,18 @@ function TimingEditor({ timing, setTiming, seal, setSeal, saving, onSave }: {
     <fieldset className="department-settings timing-editor" disabled={saving}>
       <legend>Thời gian hiệu ứng</legend>
       <fieldset className="timing-targets">
-        <legend>Chọn hiệu ứng cần chỉnh</legend>
+        <legend>Chọn hiệu ứng</legend>
         <div className="timing-choices">
           {TIMING_TARGETS.map((choice) => {
             const id = `${editorId}-${choice.id}`;
             const isChanged = changed(choice.id);
             return <label className="timing-choice" key={choice.id}>
               <input type="radio" name={editorId} value={choice.id} checked={target === choice.id}
-                aria-labelledby={`${id}-label`} aria-describedby={`${id}-description${isChanged ? ` ${id}-status` : ''}`}
+                aria-labelledby={`${id}-label`} aria-describedby={isChanged ? `${id}-status` : undefined}
                 onChange={() => { setTarget(choice.id); setReplay(0); }} />
               <img className={`timing-art timing-art-${choice.id}`} src={brandUrl(choice.art)} alt="" />
               <span>
                 <strong id={`${id}-label`}>{choice.label}</strong>
-                <small id={`${id}-description`} className="timing-hint">{choice.description}</small>
                 {isChanged && <small id={`${id}-status`} className="timing-choice-status">Đã chỉnh</small>}
               </span>
             </label>;
@@ -762,60 +788,49 @@ function TimingEditor({ timing, setTiming, seal, setSeal, saving, onSave }: {
             const entry = timing[row.key];
             const designed = designedSeconds(row.key);
             const id = `${editorId}-${row.key}`;
-            return <div key={row.key} className={`timing-box timing-effect${entry ? ' timing-changed' : ''}`}
-              role="group" aria-labelledby={`${id}-label`} aria-describedby={`${id}-description`}>
-              <div className="timing-effect-head">
-                <div>
-                  <strong id={`${id}-label`} className="timing-label">{row.label}</strong>
-                  <small id={`${id}-description`} className="timing-hint">{row.hint}</small>
-                </div>
-                <button type="button" className="btn ghost icon-only" disabled={!entry} onClick={() => set(row.key, { seconds: null, curve: 'linear' })}
-                  aria-label={'Đặt lại ' + row.label} title="Về mặc định">
-                  <ResetIcon width={16} height={16} aria-hidden="true" />
-                </button>
-              </div>
-              <div className="timing-fields">
+            const defaultValue = designed === null ? 'Tự động' : seconds(designed);
+            const defaultLabel = designed === null ? 'Mặc định theo độ dài tên' : `Mặc định ${defaultValue} giây`;
+            const duration = <label className="timing-field">
+              {!row.fixedPace && <span>Thời gian</span>}
+              <span className="timing-seconds">
+                <input type="number" min={TIMING_MIN} max={TIMING_MAX} step="0.05" aria-label={'Thời gian (giây): ' + row.label}
+                  title={defaultLabel} placeholder={defaultValue} value={entry?.seconds ?? ''}
+                  onChange={(e) => {
+                    const { value, valueAsNumber } = e.currentTarget;
+                    if (!value) set(row.key, { seconds: null });
+                    else if (Number.isFinite(valueAsNumber) && valueAsNumber >= TIMING_MIN && valueAsNumber <= TIMING_MAX) set(row.key, { seconds: valueAsNumber });
+                  }} />
+                <span aria-hidden="true">giây</span>
+              </span>
+            </label>;
+            return <div key={row.key} className={`timing-box timing-effect${row.fixedPace ? ' timing-inline' : ''}${entry ? ' timing-changed' : ''}`}
+              role="group" aria-labelledby={`${id}-label`}>
+              <strong id={`${id}-label`} className="timing-label">{row.label}</strong>
+              {row.fixedPace ? duration : <div className="timing-fields">
                 <label className="timing-field">
                   <span>Nhịp</span>
                   <select aria-label={'Nhịp: ' + row.label} value={entry?.curve ?? 'linear'} onChange={(e) => set(row.key, { curve: e.target.value as TimingCurve })}>
                     {TIMING_CURVES.map((c) => <option key={c} value={c}>{TIMING_CURVE_LABEL[c]}</option>)}
                   </select>
                 </label>
-                <div>
-                  <label className="timing-field">
-                    <span>Thời gian</span>
-                    <span className="timing-seconds">
-                      <input type="number" min={TIMING_MIN} max={TIMING_MAX} step="0.05" aria-label={'Thời gian (giây): ' + row.label}
-                        aria-describedby={`${id}-default`} placeholder={designed === null ? 'Tự động' : seconds(designed)} value={entry?.seconds ?? ''}
-                        onChange={(e) => {
-                          const { value, valueAsNumber } = e.currentTarget;
-                          if (!value) set(row.key, { seconds: null });
-                          else if (Number.isFinite(valueAsNumber) && valueAsNumber >= TIMING_MIN && valueAsNumber <= TIMING_MAX) set(row.key, { seconds: valueAsNumber });
-                        }} />
-                      <span aria-hidden="true">giây</span>
-                    </span>
-                  </label>
-                  <small id={`${id}-default`} className="timing-hint">Gốc: {designed === null ? 'theo độ dài tên' : `${seconds(designed)} giây`}</small>
-                </div>
-              </div>
-            </div>;
-          })}
-          {target === 'flag' && <div className={`timing-box timing-effect${seal ? '' : ' timing-changed'}`}
-            role="group" aria-labelledby={`${editorId}-seal-label`} aria-describedby={`${editorId}-seal-description`}>
-            <div className="timing-effect-head">
-              <div>
-                <strong id={`${editorId}-seal-label`} className="timing-label">Hiệu ứng con dấu (ấn)</strong>
-                <small id={`${editorId}-seal-description`} className="timing-hint">Ấn son đóng xuống chân cờ khi đã hiện đủ tên</small>
-              </div>
-              <button type="button" className="btn ghost icon-only" disabled={seal} onClick={() => setSeal(true)}
-                aria-label="Đặt lại hiệu ứng con dấu" title="Về mặc định (có con dấu)">
+                {duration}
+              </div>}
+              <button type="button" className="btn ghost icon-only timing-reset" disabled={!entry} onClick={() => set(row.key, { seconds: null, curve: 'linear' })}
+                aria-label={'Đặt lại ' + row.label} title={defaultLabel}>
                 <ResetIcon width={16} height={16} aria-hidden="true" />
               </button>
-            </div>
-            <select aria-labelledby={`${editorId}-seal-label`} value={seal ? 'on' : 'off'} onChange={(e) => setSeal(e.target.value === 'on')}>
-              <option value="on">Có — đóng ấn khi đủ tên</option>
-              <option value="off">Không — bỏ con dấu</option>
+            </div>;
+          })}
+          {target === 'flag' && <div className={`timing-box timing-effect timing-inline${seal ? '' : ' timing-changed'}`}>
+            <label htmlFor={`${editorId}-seal`} className="timing-label">Đóng ấn khi đủ tên</label>
+            <select id={`${editorId}-seal`} value={seal ? 'on' : 'off'} onChange={(e) => setSeal(e.target.value === 'on')}>
+              <option value="on">Bật</option>
+              <option value="off">Tắt</option>
             </select>
+            <button type="button" className="btn ghost icon-only timing-reset" disabled={seal} onClick={() => setSeal(true)}
+              aria-label="Đặt lại hiệu ứng con dấu" title="Mặc định bật">
+              <ResetIcon width={16} height={16} aria-hidden="true" />
+            </button>
           </div>}
         </div>
         <div className={`timing-box timing-preview${target === 'flag' ? ' is-flag' : ''}`}>
@@ -832,7 +847,7 @@ function TimingEditor({ timing, setTiming, seal, setSeal, saving, onSave }: {
         </div>
       </div>
       <div className="timing-actions">
-        <button type="button" className="btn gold small" onClick={onSave}>Lưu thời gian hiệu ứng</button>
+        <button type="button" className="btn gold small" onClick={onSave}>Lưu thời gian</button>
       </div>
     </fieldset>
   );

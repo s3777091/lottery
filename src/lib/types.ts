@@ -44,15 +44,15 @@ export const isVideoQuality = (v: unknown): v is VideoQuality => VIDEO_QUALITIES
 export type TimingCurve = 'linear' | 'ease-in' | 'ease-out' | 'ease-in-out';
 export const TIMING_CURVES: TimingCurve[] = ['linear', 'ease-in', 'ease-out', 'ease-in-out'];
 export const TIMING_CURVE_LABEL: Record<TimingCurve, string> = {
-  linear: 'Đều (linear)',
-  'ease-in': 'Nhanh dần (ease-in)',
-  'ease-out': 'Chậm dần (ease-out)',
-  'ease-in-out': 'Chậm – nhanh – chậm (ease-in-out)',
+  linear: 'Đều',
+  'ease-in': 'Nhanh dần',
+  'ease-out': 'Chậm dần',
+  'ease-in-out': 'Nhanh ở giữa',
 };
 export const isTimingCurve = (v: unknown): v is TimingCurve => TIMING_CURVES.includes(v as TimingCurve);
 /** The parts of the reveals whose timing the admin can set by hand. */
-export type TimingKey = 'water.name' | 'tiger.fire' | 'rooster.peek' | 'rooster.sun' | 'flag.gap';
-export const TIMING_KEYS: TimingKey[] = ['water.name', 'tiger.fire', 'rooster.peek', 'rooster.sun', 'flag.gap'];
+export const TIMING_KEYS = ['water.name', 'tiger.fire', 'rooster.peek', 'rooster.sun', 'flag.gap', 'flag.nameDelay', 'flag.replacementDelay'] as const;
+export type TimingKey = (typeof TIMING_KEYS)[number];
 /** seconds: null keeps the designed length (for the water card it depends on the name). */
 export interface TimingEntry { seconds: number | null; curve: TimingCurve }
 export type RevealTiming = Partial<Record<TimingKey, TimingEntry>>;
@@ -68,6 +68,9 @@ export interface Settings {
   departmentWeights?: Record<string, number>;
   title: string;
   subtitle: string;
+  /** Texts of the two side LEDs of a three-LED wall (one line per line); empty shows the title and the subtitle. */
+  ledLeft?: string;
+  ledRight?: string;
   effect: EffectMode;
   /** Per-draw effect script: entry i applies to draw number i + 1. Empty string = use `effect`. */
   effectPlan?: EffectPlanEntry[];

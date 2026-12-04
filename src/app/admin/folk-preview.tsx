@@ -50,7 +50,7 @@ export default function FolkPreview({ timing, replay, seal = true }: { timing?: 
     return result;
   }
   return <figure className="award-preview folk-preview">
-    <figcaption>Tranh Rước rồng<span>Lượt nhiều người · nối từ Pháo Hoa Đêm Xuân</span>
+    <figcaption>Tranh Rước rồng<span className="folk-preview-note">Lượt nhiều người · nối từ Pháo Hoa Đêm Xuân</span>
       <span className="folk-preview-pick" role="group" aria-label="Nhân vật Pháo Hoa Đêm Xuân">
         {(['female', 'male'] as const).map((c) => <button key={c} type="button" className="btn ghost small"
           aria-pressed={character === c} onClick={() => pick(c)}>{c === 'female' ? 'Nữ' : 'Nam'}</button>)}

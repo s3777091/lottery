@@ -15,6 +15,7 @@ import { applyScreen, fitScreen, overlayWidth } from '@/lib/screen';
 import { printUrl } from './folk-scene';
 import { GroupResults } from './group-results';
 import { ScreenCheck } from './screen-check';
+import { LedSides } from './led-sides';
 import { playFolkSound } from './folk-sound';
 
 // the sounds of an absent winner's card burning and the replacement's fireworks
@@ -531,7 +532,10 @@ export default function LotteryPage() {
 
   const groupDraw = Boolean(plan && plan.winners.length > 1);
   const showWinnerList = groupDraw || effectFailed;
+  const sideText = [show?.settings.title ?? 'YEAR END PARTY 2026', show?.settings.subtitle ?? ''].join('\n');
   return (
+    <>
+    <LedSides left={show?.settings.ledLeft || sideText} right={show?.settings.ledRight || sideText} />
     <div className={`show phase-${phase}${revealed ? ' revealed' : ''}`}>
       {show?.mode === 'test' && show.settings.showModeBadge !== false && <div className="mode-badge">CHẾ ĐỘ THỬ</div>}
       <div className="stage" ref={stageRef} onDoubleClick={(event) => {
@@ -653,5 +657,6 @@ export default function LotteryPage() {
       {toast && <div className="toast">{toast}</div>}
       <ScreenCheck />
     </div>
+    </>
   );
 }

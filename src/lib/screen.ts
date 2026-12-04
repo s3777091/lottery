@@ -34,14 +34,54 @@ export function setScreenAspect(aspect: number | null) {
   window.dispatchEvent(new Event('resize'));
 }
 
+// A wall of three LEDs side by side, fed by this one machine: a wide centre LED and two narrow ones at its sides
+// (e.g. 1,92 m + 8 m + 1,92 m, 4,48 m high). The show plays on the centre LED and the side LEDs show the side texts
+// (led-sides.tsx). The sizes are kept as entered, in any one unit; saving them also stores the whole wall's shape
+// as the screen's aspect, so a processor that stretches the signal over the three LEDs is corrected as above.
+export const WALL_KEY = 'lottery:ledWall';
+export type Wall = { center: number; side: number; height: number };
+
+function validWall(w: Partial<Wall> | null): w is Wall {
+  if (!w) return false;
+  const { center, side, height } = w;
+  if (![center, side, height].every((v) => typeof v === 'number' && Number.isFinite(v) && v > 0)) return false;
+  return side! < center! && (center! + 2 * side!) / height! <= MAX;
+}
+
+export function storedWall(): Wall | null {
+  try {
+    const w = JSON.parse(window.localStorage.getItem(WALL_KEY) || 'null') as Partial<Wall> | null;
+    return validWall(w) ? w : null;
+  } catch {
+    return null;
+  }
+}
+
+/** One side LED's share of the whole wall's width (0: no side LEDs). */
+export const wallSide = (w: Wall | null) => w ? w.side / (w.center + 2 * w.side) : 0;
+
+/** null: a single screen again (the stored aspect is cleared with it). */
+export function setWall(wall: Wall | null) {
+  if (wall && !validWall(wall)) throw new Error('Kích thước màn LED không hợp lệ.');
+  try {
+    if (wall) window.localStorage.setItem(WALL_KEY, JSON.stringify(wall));
+    else window.localStorage.removeItem(WALL_KEY);
+  } catch {
+    throw new Error('Trình duyệt chưa cho phép lưu kích thước màn LED.');
+  }
+  setScreenAspect(wall ? (wall.center + 2 * wall.side) / wall.height : null);
+}
+
 export type ScreenFit = {
   /** the layout box, in CSS px of the window's height: the real screen's shape */
   width: number; height: number;
   /** squeeze applied to the layout box so the processor's stretch restores it; 1 when nothing is stretched */
   scaleX: number;
-  /** the 16:9 stage inside the layout box */
+  /** the 16:9 stage inside the layout box (inside its centre LED on a three-LED wall) */
   stageW: number; stageH: number;
   aspect: number; corrected: boolean;
+  /** width of each side LED in the layout box; 0 on a single screen */
+  side: number;
 };
 
 export function fitScreen(vw: number, vh: number): ScreenFit {
@@ -50,20 +90,27 @@ export function fitScreen(vw: number, vh: number): ScreenFit {
   const width = vh * aspect, height = vh;
   const scaleX = vw / width;
   const corrected = Math.abs(scaleX - 1) > 0.002;
-  const stageW = Math.min(width, (height * 16) / 9);
-  return { width: corrected ? width : vw, height, scaleX: corrected ? scaleX : 1, stageW, stageH: (stageW * 9) / 16, aspect, corrected };
+  const box = corrected ? width : vw;
+  const side = box * wallSide(storedWall());
+  const stageW = Math.min(box - 2 * side, (height * 16) / 9);
+  return { width: box, height, scaleX: corrected ? scaleX : 1, stageW, stageH: (stageW * 9) / 16, aspect, corrected, side };
 }
 
-/** Sizes the show's root to the real screen's shape; its stylesheet scales every size from --stage-w. */
+/**
+ * Sizes the show's root to the real screen's shape; its stylesheet scales every size from --stage-w. On a three-LED
+ * wall the root covers only the centre LED, so everything in it (the scenes, the winner lists, the buttons, the
+ * toasts) stays off the side LEDs; the transform also makes it the box of its fixed-position children.
+ */
 export function applyScreen(show: HTMLElement, fit: ScreenFit) {
   show.style.setProperty('--stage-w', `${fit.stageW}px`);
-  if (fit.corrected) {
-    show.style.width = `${fit.width}px`;
+  if (fit.corrected || fit.side > 0) {
+    show.style.left = `${fit.side * fit.scaleX}px`;
+    show.style.width = `${fit.width - 2 * fit.side}px`;
     show.style.right = 'auto';
     show.style.transformOrigin = '0 0';
     show.style.transform = `scaleX(${fit.scaleX})`;
   } else {
-    for (const p of ['width', 'right', 'transform-origin', 'transform']) show.style.removeProperty(p);
+    for (const p of ['left', 'width', 'right', 'transform-origin', 'transform']) show.style.removeProperty(p);
   }
 }
 

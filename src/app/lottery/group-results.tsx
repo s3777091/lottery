@@ -25,11 +25,13 @@ type Props = {
   seal?: boolean;
 };
 
+export const FLAG_REPLACEMENT_DELAY = 3.2;
+
 export function GroupResults({ plan, flag, onReplace, onBusyChange, onNext, printPhase, onPrintEnd, muted = false, timing, seal = true }: Props) {
   const [landed, setLanded] = useState(0);
   const [slots, setSlots] = useState<Record<string, Winner | null>>({});
   const [pending, setPending] = useState(false);
-  const [change, setChange] = useState<{ id: string; result: Replacement } | null>(null);
+  const [change, setChange] = useState<{ id: string; result: Replacement; nameDelay: number } | null>(null);
   // the name cell spinning as a lottery reel (its content height, kept while it spins)
   const [reel, setReel] = useState<{ height: number } | null>(null);
   const landReel = useRef<(() => void) | null>(null);
@@ -44,6 +46,7 @@ export function GroupResults({ plan, flag, onReplace, onBusyChange, onNext, prin
   const scrollRef = useRef<HTMLDivElement>(null);
   const total = plan.winners.length * 2;
   const done = landed === total;
+  const nameDelay = timing?.['flag.replacementDelay']?.seconds ?? FLAG_REPLACEMENT_DELAY;
 
   // An administrator can report an absence from another screen while this flag is on stage.
   useEffect(() => {
@@ -58,10 +61,10 @@ export function GroupResults({ plan, flag, onReplace, onBusyChange, onNext, prin
       locked.current = true;
       setPending(true);
       onBusyChange?.(true);
-      setChange({ id, result: { winner, names: flag.passingNames?.[id] || [] } });
+      setChange({ id, result: { winner, names: flag.passingNames?.[id] || [] }, nameDelay });
       break;
     }
-  }, [done, flag, slots, plan.winners, onBusyChange]);
+  }, [done, flag, slots, plan.winners, onBusyChange, nameDelay]);
 
   async function report(winner: Winner) {
     if (locked.current) return;
@@ -69,7 +72,7 @@ export function GroupResults({ plan, flag, onReplace, onBusyChange, onNext, prin
     setPending(true);
     onBusyChange?.(true);
     const result = await onReplace(winner).catch(() => null);
-    if (result) setChange({ id: winner.drawId, result });
+    if (result) setChange({ id: winner.drawId, result, nameDelay });
     else { locked.current = false; setPending(false); onBusyChange?.(false); }
   }
 
@@ -144,8 +147,9 @@ export function GroupResults({ plan, flag, onReplace, onBusyChange, onNext, prin
               <td data-landed={landed > i * 2}><span data-target key={spinning || Object.hasOwn(slots, id) ? `new:${department}` : 'first'}
                 className={spinning ? styles.replacementName : undefined}>{department}</span></td>
               <th scope="row" data-landed={landed > i * 2 + 1}>
-                {changing && reel && change.result.winner ? <NameReel names={change.result.names} height={reel.height}
-                  final={reelLabel(change.result.winner)} onTick={slow => { if (!silent.current) reelTick(.5, slow); }}
+                {reel && change && spinning ? <NameReel names={change.result.names} height={reel.height}
+                  winnerName={spinning.englishName?.trim() || spinning.name} duration={change.nameDelay}
+                  onTick={slow => { if (!silent.current) reelTick(.5, slow); }}
                   onStop={() => landReel.current?.()} /> : <>
                   <span data-target key={winner?.personId} className={Object.hasOwn(slots, id) ? styles.replacementName : undefined}>{name || 'Chưa có người thay thế'}</span>
                   {winner && name !== winner.name && <small>{winner.name}</small>}
@@ -162,10 +166,4 @@ export function GroupResults({ plan, flag, onReplace, onBusyChange, onNext, prin
     </div>
     {printPhase === 'result' && !done && <GroupFireworks scrollRef={scrollRef} total={total} onLand={setLanded} muted={muted} timing={timing} />}
   </FolkScene>;
-}
-
-// how a winner shows in the name cell: the English name, with the full name under it when they differ
-function reelLabel(winner: Winner) {
-  const label = winner.englishName?.trim() || winner.name;
-  return { label, sub: label !== winner.name ? winner.name : undefined };
 }

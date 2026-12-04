@@ -13,15 +13,15 @@ type Props = {
   total: number;
   onLand: (count: number) => void;
   muted: boolean;
-  /** Settings.revealTiming: flag.gap sets the wait before each next name. */
   timing?: RevealTiming;
 };
 
 // The designed wait before the next pair of rockets (the first waits a little longer for the board to settle).
 export const FLAG_GAP = .28;
+export const FLAG_NAME_DELAY = 1.5;
 
 export function GroupFireworks({ scrollRef, total, onLand, muted, timing }: Props) {
-  // read when each pair launches, so a change saved mid-round is not needed to restart the round
+  // Apply timing changes starting with the next pair.
   const timingRef = useRef(timing);
   useEffect(() => { timingRef.current = timing; }, [timing]);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -49,10 +49,8 @@ export function GroupFireworks({ scrollRef, total, onLand, muted, timing }: Prop
     const nameWhistle = prepareFolkSound('launch', .33);
     const departmentBoom = prepareFolkSound('burst', .63);
     const nameBoom = prepareFolkSound('burst', .82);
-    // The same 640 ms whistle follows the longer flight at a lower pitch.
-    const departmentFlight = .66, nameFlight = 1.38;
+    const departmentFlight = .66, nameFlight = .72;
     nameWhistle.preservesPitch = false;
-    nameWhistle.playbackRate = departmentFlight / nameFlight;
     // A Tết lion-dance drum bed loops under the round: it starts with the first rockets and stops (on unmount) as the
     // finale's drum hits and gong take over.
     const drums = prepareFolkSound('drums', .42);
@@ -79,6 +77,7 @@ export function GroupFireworks({ scrollRef, total, onLand, muted, timing }: Prop
     let frame = 0, previous = performance.now(), elapsed = 0, index = 0;
     let phase: 'wait' | 'launch' | 'department' | 'pair' | 'flight' | 'impact' = 'wait';
     let hold = 0;
+    let nameShot: { x: number; duration: number; wait: number } | null = null;
     const colors = ['gold', 'pink', 'cyan', 'purple', 'green', 'red', 'blue', 'amber'];
     let previousColor = '';
     function enter(next: typeof phase) {
@@ -109,12 +108,17 @@ export function GroupFireworks({ scrollRef, total, onLand, muted, timing }: Prop
       const left = width * (.025 + Math.random() * .15);
       const right = width * (.825 + Math.random() * .15);
       const departmentFromLeft = Math.random() < .5;
+      const nameDelay = timingRef.current?.['flag.nameDelay']?.seconds ?? FLAG_NAME_DELAY;
+      nameShot = {
+        x: departmentFromLeft ? right : left,
+        duration: Math.min(nameFlight, nameDelay),
+        wait: Math.max(0, nameDelay - nameFlight),
+      };
       enter('launch');
       if (!index) void drums.play().catch(() => {});
-      shoot(department, departmentFromLeft ? left : right, false);
-      shoot(name, departmentFromLeft ? right : left, true);
+      shoot(department, departmentFromLeft ? left : right, departmentFlight, false);
     }
-    function shoot(label: HTMLElement, x0: number, isName: boolean) {
+    function shoot(label: HTMLElement, x0: number, duration: number, isName: boolean) {
       const palette = colors.filter(color => color !== previousColor);
       const color = palette[Math.floor(Math.random() * palette.length)];
       previousColor = color;
@@ -122,15 +126,15 @@ export function GroupFireworks({ scrollRef, total, onLand, muted, timing }: Prop
       const line = label.getBoundingClientRect();
       const tx = (line.left + line.width / 2 - bounds.left) * width / bounds.width;
       const ty = (line.top + line.height / 2 - bounds.top) * height / bounds.height;
+      function burst() {
+        fx.shell(tx, ty, { c: color, c2: 'white', n: 135, spd: 580, s: [2, 3.5] });
+        sound(isName ? nameBoom : departmentBoom);
+        enter(isName ? 'pair' : 'department');
+      }
+      if (duration === 0) { burst(); return; }
+      if (isName) nameWhistle.playbackRate = departmentFlight / Math.max(.33, duration);
       sound(isName ? nameWhistle : departmentWhistle);
-      fx.rocket({
-        x0, y0: height * .99, tx, ty, dur: isName ? nameFlight : departmentFlight, seq: [color],
-        onBurst: () => {
-          fx.shell(tx, ty, { c: color, c2: 'white', n: 135, spd: 580, s: [2, 3.5] });
-          sound(isName ? nameBoom : departmentBoom);
-          enter(isName ? 'pair' : 'department');
-        },
-      });
+      fx.rocket({ x0, y0: height * .99, tx, ty, dur: duration, seq: [color], onBurst: burst });
     }
     function fly(progress: number) {
       const rect = stage.getBoundingClientRect();
@@ -168,6 +172,11 @@ export function GroupFireworks({ scrollRef, total, onLand, muted, timing }: Prop
         enter('wait');
       }
       fx.update(dt);
+      // Keep the name rocket's flight short even when the department stays on screen longer.
+      if (phase === 'department' && nameShot && elapsed >= nameShot.wait) {
+        shoot(name, nameShot.x, nameShot.duration, true);
+        nameShot = null;
+      }
       ctx!.clearRect(0, 0, width, height);
       fx.draw(ctx, true);
       if (index < total) frame = requestAnimationFrame(tick);
