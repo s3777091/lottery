@@ -32,32 +32,51 @@ function pond(x){
 const graphemes=value=>typeof Intl!=='undefined'&&Intl.Segmenter?Array.from(new Intl.Segmenter('vi',{granularity:'grapheme'}).segment(value),s=>s.segment):Array.from(value.normalize('NFC'));
 // Each letter's column on the card (card pixels), from the advance of the text up to it, and which word of the row
 // it is in; spaces get none.
-function glyphRow(x,value,cy,size){
- const left=550-x.measureText(value).width/2,out=[];let prefix='',a=left,word=0,space=false;
+function glyphRow(x,value,cx,cy,size){
+ const left=cx-x.measureText(value).width/2,out=[];let prefix='',a=left,word=0,space=false;
  for(const ch of graphemes(value)){prefix+=ch;const b=left+x.measureText(prefix).width;if(ch.trim()){if(space&&out.length)word++;space=false;out.push({x0:a+110,x1:b+110,cy:cy+130,size,word});}else space=true;a=b;}
  return out;
 }
-// glyphs: when given, collects the letters of the rows drawn (for the reveal, which raises them one by one).
-function lettering(x,o,glyphs){
- x.shadowColor='#000d17';x.shadowBlur=10;
- function text(value,cy,size,color,maxWidth=640){if(!value)return 0;x.textAlign='center';x.textBaseline='middle';do{x.font='700 '+size+'px "Be Vietnam Pro", sans-serif';if(x.measureText(String(value)).width<=maxWidth)break;size--;}while(size>1);x.fillStyle=color;x.fillText(String(value),550,cy);if(glyphs)glyphs.push(glyphRow(x,String(value),cy,size));return x.measureText(String(value)).actualBoundingBoxRight;}
- text(o.name,218,69,'#efffff');text(o.vietnameseName,287,32,'#8fe9f2');
- const value=String(o.description||'').trim();let size=24,lines=[];
- if(value){do{lines=[];let line='';x.font='700 '+size+'px "Be Vietnam Pro", sans-serif';for(const word of value.split(/\s+/)){const next=line?line+' '+word:word;if(line&&x.measureText(next).width>600){lines.push(line);line=word;}else line=next;}if(line)lines.push(line);if(lines.length<=2&&lines.every(v=>x.measureText(v).width<=600))break;size--;}while(size>1);lines.forEach((v,i)=>text(v,346+(i-(lines.length-1)/2)*29,size,'#dbf8ff',600));}
- return text(o.info,411,28,'#c8edfa');
+// The stretch of each text row left clear by the ornament (pond pixels, its shadow included): the goat's plume reaches
+// far into the pond on the left, less on the right, and a wave closes in under the department. Measured from
+// tidal-goat-abstract-v2.webp over each row's full height; measure again if the ornament changes.
+const CLEAR={name:[363,944],vietnameseName:[342,879],description:[338,770],info:[401,837]};
+// only: which rows to draw (all when left out); the layout always counts every row, so rows drawn on separate layers
+// still line up. glyphs: when given, collects the letters of the rows drawn (for the reveal, which raises them one by
+// one). Returns the right end of the department (pond pixels), where the ice is struck.
+function lettering(x,o,glyphs,only){
+ x.shadowColor='#000d17';x.shadowBlur=10;x.textAlign='center';x.textBaseline='middle';
+ const font=size=>{x.font='700 '+size+'px "Be Vietnam Pro", sans-serif';};
+ // Each row shrinks until it fits its clear stretch.
+ const rows=[];
+ function text(key,value,cy,size,color){if(!value)return;value=String(value);const clear=CLEAR[key];let width;do{font(size);width=x.measureText(value).width;if(width<=clear[1]-clear[0])break;size--;}while(size>1);rows.push({key,value,cy,size,color,clear,width});}
+ text('name',o.name,218,69,'#efffff');text('vietnameseName',o.vietnameseName,287,32,'#8fe9f2');
+ const value=String(o.description||'').trim(),[dl,dr]=CLEAR.description,wrap=dr-dl;let size=24,lines=[];
+ if(value){do{lines=[];let line='';font(size);for(const word of value.split(/\s+/)){const next=line?line+' '+word:word;if(line&&x.measureText(next).width>wrap){lines.push(line);line=word;}else line=next;}if(line)lines.push(line);if(lines.length<=2&&lines.every(v=>x.measureText(v).width<=wrap))break;size--;}while(size>1);lines.forEach((v,i)=>text('description',v,346+(i-(lines.length-1)/2)*29,size,'#dbf8ff'));}
+ text('info',o.info,411,28,'#c8edfa');
+ // The rows share one centre line: the pond's, unless a row would reach into the plume; then they all slide right
+ // together, as little as they must (a row that would then reach into the right side stops short of it).
+ const cx=Math.max(550,...rows.map(r=>r.clear[0]+r.width/2));let end=550;
+ for(const r of rows){
+   const at=Math.min(cx,r.clear[1]-r.width/2);font(r.size);
+   if(r.key==='info')end=at+x.measureText(r.value).actualBoundingBoxRight;
+   if(only&&!only.includes(r.key))continue;
+   x.fillStyle=r.color;x.fillText(r.value,at,r.cy);if(glyphs)glyphs.push(glyphRow(x,r.value,at,r.cy,r.size));
+ }
+ return end;
 }
 /** @returns {{canvas: HTMLCanvasElement, w: number, h: number, layers: object}} */
 export function waterWinnerCard(o,scale=1){
  const [bg,bx]=layer(scale);pond(bx);
  // live: the show's reveal raises the names out of the water, so they get a layer of their own
- const [text,tx]=layer(scale);const right=lettering(tx,o.live?{...o,name:'',vietnameseName:''}:o);
- let name=null,glyphs=null,reveal=null;if(o.live){const [nc,nx]=layer(scale);const rows=[];lettering(nx,{name:o.name,vietnameseName:o.vietnameseName},rows);name=nc;({glyphs,reveal}=letterSchedule(rows));}
+ const [text,tx]=layer(scale);const right=lettering(tx,o,null,o.live?['description','info']:null);
+ let name=null,glyphs=null,reveal=null;if(o.live){const [nc,nx]=layer(scale);const rows=[];lettering(nx,o,rows,['name','vietnameseName']);name=nc;({glyphs,reveal}=letterSchedule(rows));}
  // Red: water surface extent. Green: softened copy that raises a meniscus against the rail.
  const [mask,mx]=layer(scale);mx.fillStyle='#000';mx.fillRect(-110,-130,WATER_W,WATER_H);rim(mx,22);mx.fillStyle='#f00';mx.fill();
  mx.globalCompositeOperation='lighter';mx.filter='blur(16px)';rim(mx,30);mx.fillStyle='#0f0';mx.fill();mx.filter='none';
  const [orn,ox]=layer(scale,false);if(ornament)ox.drawImage(ornament,8,8,1304,688);
  const [canvas,x]=layer(scale,false);x.drawImage(bg,0,0,WATER_W,WATER_H);x.drawImage(text,0,0,WATER_W,WATER_H);
- layers={bg,text,mask,orn,scale,name,glyphs,reveal,hit:{x:660+right,y:551},ice:null,flowTime:null,flowValue:0};
+ layers={bg,text,mask,orn,scale,name,glyphs,reveal,hit:{x:110+right,y:551},ice:null,flowTime:null,flowValue:0};
  return {canvas,w:WATER_W,h:WATER_H,layers};
 }
 // Lens droplets: splash arcs off the plume and horn, bubbles rising along the sides, resting dew.
