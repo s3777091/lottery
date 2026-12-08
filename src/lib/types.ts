@@ -78,6 +78,10 @@ export interface Settings {
   winnerCountPlan?: (number | null)[];
   /** Per-draw artwork. Small rounds use cards and group rounds use a folk print. */
   cardPlan?: CardPlanEntry[];
+  /** Uploaded background of the idle screen (a file name from /api/backgrounds); empty plays the built-in one. */
+  idleBackground?: string;
+  /** How dark the veil over the idle background is, 0 (none) to 1 (the designed veil, default). */
+  idleDim?: number;
   /** Show the small "CHẾ ĐỘ THỬ" badge on the projector while the test list is active (default on). */
   showModeBadge?: boolean;
   /** One-off pick for the very next draw (set from the projector or admin); cleared once that draw happens. */
@@ -85,6 +89,13 @@ export interface Settings {
 }
 
 export type EffectPlanEntry = EffectId | 'random' | '';
+
+/** An uploaded idle-screen background: named after its content (16 hex digits) plus its kind. */
+export type BackgroundFile = { name: string; size: number; at: number };
+export const isBackgroundName = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{16}\.(jpg|png|webp|mp4|webm)$/.test(v);
+export const isVideoBackground = (name: string) => /\.(mp4|webm)$/.test(name);
+export const backgroundUrl = (name: string) => `/backgrounds/${name}`;
+export const BACKGROUND_MAX_BYTES = { image: 15 * 1048576, video: 80 * 1048576 };
 
 export type CommandType = 'spin' | 'continue';
 

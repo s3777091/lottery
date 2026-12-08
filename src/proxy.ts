@@ -7,6 +7,8 @@ import {
 const PUBLIC_PATHS = new Set(['/login', '/api/auth/login']);
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 const MAX_BODY_BYTES = 5 * 1024 * 1024; // a 20 000-person list is about 2 MB of JSON
+// an idle-screen background (a video up to 80 MB); next.config raises proxyClientMaxBodySize to match
+const UPLOAD_PATHS: Record<string, number> = { '/api/backgrounds': 81 * 1024 * 1024 };
 
 /**
  * Blocks cross-site request forgery: a write must come from a page of this site. Browsers always send
@@ -34,7 +36,7 @@ export async function proxy(req: NextRequest) {
 
   if (!SAFE_METHODS.has(req.method)) {
     if (crossSite(req)) return NextResponse.json({ error: 'Yêu cầu không hợp lệ.' }, { status: 403 });
-    if (Number(req.headers.get('content-length') || 0) > MAX_BODY_BYTES) {
+    if (Number(req.headers.get('content-length') || 0) > (UPLOAD_PATHS[req.nextUrl.pathname] ?? MAX_BODY_BYTES)) {
       return NextResponse.json({ error: 'Dữ liệu gửi lên quá lớn.' }, { status: 413 });
     }
   }
@@ -53,7 +55,7 @@ export async function proxy(req: NextRequest) {
   }
 
   if (!user || !emailAllowed(user.email)) {
-    const res = path.startsWith('/api/') || path.startsWith('/videos/') || path.startsWith('/effects/')
+    const res = path.startsWith('/api/') || path.startsWith('/videos/') || path.startsWith('/effects/') || path.startsWith('/backgrounds/')
       ? NextResponse.json({ error: 'Chưa đăng nhập.' }, { status: 401 })
       : NextResponse.redirect(new URL(`/login?next=${encodeURIComponent(path + req.nextUrl.search)}`, req.url));
     // Stale or rejected session: drop it so the next request does not retry it.

@@ -5,10 +5,10 @@ import { flushSync } from 'react-dom';
 import Link from 'next/link';
 import { ArrowRightIcon, GearIcon, SpeakerLoudIcon, SpeakerOffIcon, EnterFullScreenIcon, ExitFullScreenIcon } from '@radix-ui/react-icons';
 import type { DrawPlan, EffectId, Replacement, RevealTiming, ShowState, VideoQuality, Winner } from '@/lib/types';
-import { EFFECT_IDS, SINGLE_DRAW_CHOICES, plannedEffect, plannedWinnerCount, usesFolkPrint } from '@/lib/types';
+import { EFFECT_IDS, SINGLE_DRAW_CHOICES, backgroundUrl, isVideoBackground, plannedEffect, plannedWinnerCount, usesFolkPrint } from '@/lib/types';
 import { loadWinnerCardAssets } from '@/engine/winner-card';
 import { loadCanvasFonts } from '@/engine/fonts';
-import { ASSET_V, clipUrl, downloadClip, storedClip } from '@/lib/clips';
+import { ASSET_V, DEFAULT_BACKGROUND, clipUrl, downloadClip, storedClip } from '@/lib/clips';
 import { preloadBrand } from '@/lib/brand';
 import { QUALITY_KEY, machineQuality } from '@/lib/quality';
 import { applyScreen, fitScreen, overlayWidth } from '@/lib/screen';
@@ -111,6 +111,7 @@ export default function LotteryPage() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const videoRefs = useRef<Record<string, HTMLVideoElement | null>>({});
   const idleVideoRef = useRef<HTMLVideoElement>(null);
+  const backdropRef = useRef<HTMLVideoElement>(null);
   const overlay = useRef<OverlayApi | null>(null);
   const effects = useRef<Record<string, EffectData>>({});
   const refreshPending = useRef<Promise<ShowState | null> | null>(null);
@@ -530,6 +531,18 @@ export default function LotteryPage() {
     Object.values(videoRefs.current).forEach((v) => { if (v) v.muted = muted; });
   }, [muted]);
 
+  // The idle screen's background, chosen in Admin: a picture, or a muted looping video that rests while the
+  // effects play over it (the idle screen is hidden then), so it never takes decoding time from the show.
+  const background = show ? show.settings.idleBackground || '' : null;
+  const backgroundVideo = background && isVideoBackground(background) ? backgroundUrl(background) : null;
+  const idleVisible = phase === 'idle' || phase === 'loading';
+  useEffect(() => {
+    const video = backdropRef.current;
+    if (!video) return;
+    if (idleVisible) void video.play().catch(() => {});
+    else video.pause();
+  }, [idleVisible, backgroundVideo]);
+
   const groupDraw = Boolean(plan && plan.winners.length > 1);
   const showWinnerList = groupDraw || effectFailed;
   const sideText = [show?.settings.title ?? 'YEAR END PARTY 2026', show?.settings.subtitle ?? ''].join('\n');
@@ -577,8 +590,10 @@ export default function LotteryPage() {
         />
         <canvas ref={canvasRef} className="fx-canvas" />
 
-        <div className="idle-screen" style={{ backgroundImage: `url(/videos/effect1-female.jpg?v=${ASSET_V})` }}>
-          <div className="idle-veil" />
+        <div className="idle-screen" style={background === null || backgroundVideo ? undefined
+          : { backgroundImage: `url(${background ? backgroundUrl(background) : DEFAULT_BACKGROUND})` }}>
+          {backgroundVideo && <video key={backgroundVideo} ref={backdropRef} className="idle-backdrop" src={backgroundVideo} autoPlay muted loop playsInline />}
+          <div className="idle-veil" style={{ opacity: show?.settings.idleDim ?? 1 }} />
           <div className="idle-title">
             <h1>{show?.settings.title ?? 'YEAR END PARTY 2026'}</h1>
             <p>{show?.settings.subtitle ?? 'Tất niên · Đón Xuân Đinh Mùi 2027'}</p>

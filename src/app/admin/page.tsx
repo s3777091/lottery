@@ -13,6 +13,7 @@ import { FLAG_REPLACEMENT_DELAY } from '../lottery/group-results';
 import { brandUrl } from '@/lib/brand';
 import { clearPackage, clipFiles, downloadPackage, packageStatus, type PackageStatus } from '@/lib/clips';
 import { ScreenSetting } from './screen-setting';
+import { BackgroundSetting } from './background-setting';
 import { machineQuality, setMachineQuality } from '@/lib/quality';
 import { guessNameColumn, guessEnglishNameColumn, guessDepartmentColumn, parseFile, type Table } from '@/lib/parse';
 
@@ -433,6 +434,7 @@ function ShowTab({ state, onChange, say }: { state: State; onChange: (s: State) 
             <p className="muted" id="show-led-hint">Ô nào để trống sẽ dùng tiêu đề và dòng phụ cho LED bên đó.</p>
           </fieldset>
         </form>
+        <BackgroundSetting settings={{ ...state.settings, title: settings.title, subtitle: settings.subtitle }} onChange={onChange} say={say} />
         <DrawPlanEditor state={state} settings={settings} setSettings={setSettings} saving={saving}
           onSave={() => saveSettings({
             effectPlan: settings.effectPlan ?? [],

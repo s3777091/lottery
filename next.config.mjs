@@ -40,6 +40,8 @@ export default function config(phase) {
   return {
     reactStrictMode: false,
     poweredByHeader: false,
+    // The proxy buffers every request body, and silently cuts one past this size: room for a video background.
+    experimental: { proxyClientMaxBodySize: '81mb' },
     async redirects() {
       return [{ source: '/loterry', destination: '/lottery', permanent: false }];
     },
@@ -48,7 +50,7 @@ export default function config(phase) {
       return [
         { source: '/:path*', headers: SECURITY_HEADERS },
         ...['brand', 'fonts'].map((dir) => ({ source: `/${dir}/:path*`, headers: [{ key: 'Cache-Control', value: IMMUTABLE }] })),
-        ...['videos', 'effects'].map((dir) => ({ source: `/${dir}/:path*`, headers: [{ key: 'Cache-Control', value: IMMUTABLE_PRIVATE }] })),
+        ...['videos', 'effects', 'backgrounds'].map((dir) => ({ source: `/${dir}/:path*`, headers: [{ key: 'Cache-Control', value: IMMUTABLE_PRIVATE }] })),
       ];
     },
   };

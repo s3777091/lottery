@@ -14,6 +14,9 @@ const CACHE = 'lottery-clips';
 export const clipFiles = (q: VideoQuality) => EFFECT_IDS.flatMap((id) => [`${id}-${q}.mp4`, `${id}-${q}-idle.mp4`]);
 export const clipUrl = (file: string) => `/videos/${file}?v=${ASSET_V}`;
 
+/** The idle screen's built-in background, used until the admin uploads another. */
+export const DEFAULT_BACKGROUND = clipUrl('effect1-female.jpg');
+
 const hasCache = () => typeof window !== 'undefined' && 'caches' in window;
 
 // the stored copy of a clip, or null

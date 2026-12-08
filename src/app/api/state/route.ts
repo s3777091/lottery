@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { load, save, setMode, showState, stateTag, withLock } from '@/lib/store';
 import type { CardPlanEntry, Person, RevealTiming, Settings, State, TimingKey } from '@/lib/types';
-import { EFFECT_LABEL, TIMING_KEYS, TIMING_MAX, TIMING_MIN, isTimingCurve, isFolkPrint,isListMode, isSingleDrawChoice, isTier, isVideoQuality, isWinnerCount } from '@/lib/types';
+import { EFFECT_LABEL, TIMING_KEYS, TIMING_MAX, TIMING_MIN, isBackgroundName, isTimingCurve, isFolkPrint, isListMode, isSingleDrawChoice, isTier, isVideoQuality, isWinnerCount } from '@/lib/types';
 import { departmentKey } from '@/lib/eligibility';
 import { requestUser } from '@/lib/auth';
 import { audit } from '@/lib/db';
@@ -76,6 +76,16 @@ export async function PUT(req: Request) {
       return NextResponse.json({ error: 'Chữ màn LED phụ tối đa 300 ký tự.' }, { status: 400 });
     }
     body.settings![key] = text.replace(/\r\n?/g, '\n').trim();
+  }
+  if (body.settings?.idleBackground !== undefined && body.settings.idleBackground !== '' && !isBackgroundName(body.settings.idleBackground)) {
+    return NextResponse.json({ error: 'Nền màn chiếu không hợp lệ.' }, { status: 400 });
+  }
+  if (body.settings?.idleDim !== undefined) {
+    const dim = body.settings.idleDim;
+    if (typeof dim !== 'number' || !Number.isFinite(dim) || dim < 0 || dim > 1) {
+      return NextResponse.json({ error: 'Độ tối của nền phải từ 0 đến 100%.' }, { status: 400 });
+    }
+    body.settings.idleDim = Math.round(dim * 100) / 100;
   }
   if (body.settings?.groupSeal !== undefined && typeof body.settings.groupSeal !== 'boolean') {
     return NextResponse.json({ error: 'Giá trị con dấu không hợp lệ.' }, { status: 400 });
