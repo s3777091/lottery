@@ -8,9 +8,16 @@ import type { RevealTiming, Tier } from '@/lib/types';
 // All previews share one animation loop, and only those near the viewport are drawn in it.
 const visible = new Set<(now: number) => void>();
 let loop = 0;
+// paused while a show page in this browser has a draw on screen (lib/show-busy.ts): the previews hold still
+let paused = false;
 function tick(now: number) {
   visible.forEach(draw => draw(now));
-  loop = visible.size ? requestAnimationFrame(tick) : 0;
+  loop = visible.size && !paused ? requestAnimationFrame(tick) : 0;
+}
+export function pausePreviews(pause: boolean) {
+  paused = pause;
+  if (pause) { cancelAnimationFrame(loop); loop = 0; }
+  else if (!loop && visible.size) loop = requestAnimationFrame(tick);
 }
 // Double-click replays the show's name reveal on the preview. The replay starts as the card settles, so the
 // department shows alone for a moment first. The LIVE_REVEALS cards play the show's own reveal (the tiger roars the
@@ -19,7 +26,7 @@ const REPLAY_FROM = 0.8, PLAIN_NAME = 2.2;
 const isLive = (tier: Tier) => Boolean(LIVE_REVEALS[tier as keyof typeof LIVE_REVEALS]);
 function show(draw: (now: number) => void) {
   visible.add(draw);
-  if (!loop) loop = requestAnimationFrame(tick);
+  if (!loop && !paused) loop = requestAnimationFrame(tick);
 }
 
 // timing: Settings.revealTiming for the replay (read when it starts); replay: a change plays the reveal once.

@@ -98,6 +98,8 @@ const SWAP = {
   side: [{ at: 1.7, dur: 0.95, dx: -480, dy: -260, c: 'gold' }, { at: 1.95, dur: 1, dx: 470, dy: -320, c: 'red' }],
 };
 const FRAME_STALL_MS = 1000;
+// the overlay's paint rate cap (Overlay.loop): one paint per PAINT_SLOT ms on displays faster than ~90 Hz
+const PAINT_SLOT = 1000 / 60, PAINT_SLACK = 4, FAST_DISPLAY_MS = 11;
 
 // The winner's name engraved on the glowing card the character touches (effect 2)
 function engravedName(text, w, h, k) {
@@ -843,10 +845,23 @@ export class Overlay {
     }
     if (animationGap >= 100) this.paint(now);
   };
-  loop = () => {
+  loop = (frameTime) => {
     this.raf = requestAnimationFrame(this.loop);
-    this.lastAnimation = performance.now();
-    if (!document.hidden) this.paint(this.lastAnimation);
+    const now = this.lastAnimation = performance.now();
+    if (document.hidden) return;
+    // At most ~60 paints a second. Chrome on Windows runs animation frames at the primary display's rate: with a
+    // 120–165 Hz laptop panel extending onto a 60 Hz projector or LED wall, every overlay frame would be drawn two
+    // or three times for each one the wall shows, and those extra paints are what make the show stutter.
+    // Displays of up to ~90 Hz (60, 72, 75 Hz projectors) are painted every frame as before; on a faster one a paint
+    // is due once its slot (every 1/60 s) has come, give or take a few ms of frame-time jitter.
+    const t = typeof frameTime === 'number' ? frameTime : now;
+    const step = this.lastFrame ? t - this.lastFrame : 0;
+    this.lastFrame = t;
+    if (step > 0 && step < 100) this.frameStep = this.frameStep ? this.frameStep * 0.9 + step * 0.1 : step;
+    if (!(this.frameStep < FAST_DISPLAY_MS)) { this.nextPaint = 0; this.paint(now); return; }
+    if (this.nextPaint && t < this.nextPaint - PAINT_SLACK) return;
+    this.nextPaint = this.nextPaint && t - this.nextPaint < PAINT_SLOT ? this.nextPaint + PAINT_SLOT : t + PAINT_SLOT;
+    this.paint(now);
   };
   paint(now) {
     if (!this.data) return;

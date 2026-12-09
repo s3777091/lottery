@@ -12,6 +12,7 @@ import { ASSET_V, DEFAULT_BACKGROUND, clipUrl, downloadClip, storedClip } from '
 import { preloadBrand } from '@/lib/brand';
 import { QUALITY_KEY, machineQuality } from '@/lib/quality';
 import { applyScreen, fitScreen, overlayWidth } from '@/lib/screen';
+import { announceShowBusy } from '@/lib/show-busy';
 import { printUrl } from './folk-scene';
 import { GroupResults } from './group-results';
 import { ScreenCheck } from './screen-check';
@@ -542,6 +543,13 @@ export default function LotteryPage() {
     if (idleVisible) void video.play().catch(() => {});
     else video.pause();
   }, [idleVisible, backgroundVideo]);
+  // Admin, open beside the show on an extended desktop, rests its animated previews while a draw is on screen
+  useEffect(() => {
+    announceShowBusy(!idleVisible);
+    const off = () => announceShowBusy(false);
+    window.addEventListener('pagehide', off);
+    return () => { window.removeEventListener('pagehide', off); off(); };
+  }, [idleVisible]);
 
   const groupDraw = Boolean(plan && plan.winners.length > 1);
   const showWinnerList = groupDraw || effectFailed;

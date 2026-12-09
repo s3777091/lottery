@@ -5,6 +5,7 @@ import { CheckIcon, TrashIcon, UploadIcon } from '@radix-ui/react-icons';
 import type { BackgroundFile, Settings, State } from '@/lib/types';
 import { BACKGROUND_MAX_BYTES, backgroundUrl, isVideoBackground } from '@/lib/types';
 import { DEFAULT_BACKGROUND } from '@/lib/clips';
+import { useShowBusy } from '@/lib/show-busy';
 
 const MB = (b: number) => `${(b / 1048576).toLocaleString('vi-VN', { maximumFractionDigits: 1 })} MB`;
 const ACCEPT = 'image/jpeg,image/png,image/webp,video/mp4,video/webm';
@@ -52,6 +53,15 @@ export function BackgroundSetting({ settings, onChange, say }: { settings: Setti
   const dimTimer = useRef(0);
   const input = useRef<HTMLInputElement>(null);
   const current = settings.idleBackground || '';
+  // the looping preview rests while the show page plays a draw (lib/show-busy.ts)
+  const previewRef = useRef<HTMLVideoElement>(null);
+  const showBusy = useShowBusy();
+  useEffect(() => {
+    const video = previewRef.current;
+    if (!video) return;
+    if (showBusy) video.pause();
+    else void video.play().catch(() => {});
+  }, [showBusy, current]);
 
   const reload = () => call<BackgroundFile[]>('/api/backgrounds').then(setFiles).catch((e) => say((e as Error).message));
   useEffect(() => { void reload(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -128,7 +138,7 @@ export function BackgroundSetting({ settings, onChange, say }: { settings: Setti
 
         <div className="bg-layout">
           <div className="bg-preview" style={previewVideo ? undefined : { backgroundImage: `url(${current ? backgroundUrl(current) : DEFAULT_BACKGROUND})` }}>
-            {previewVideo && <video key={current} src={backgroundUrl(current)} autoPlay muted loop playsInline />}
+            {previewVideo && <video key={current} ref={previewRef} src={backgroundUrl(current)} autoPlay={!showBusy} muted loop playsInline />}
             <div className="bg-preview-veil" style={{ opacity: dim }} />
             <div className="bg-preview-title">
               <b>{settings.title || 'YEAR END PARTY 2026'}</b>

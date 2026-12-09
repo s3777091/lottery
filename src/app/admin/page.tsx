@@ -1,6 +1,6 @@
 'use client';
 
-import CardPreview from './card-preview';
+import CardPreview, { pausePreviews } from './card-preview';
 import FolkPreview from './folk-preview';
 import { departmentChances, rebalanceDepartment } from '@/lib/eligibility';
 import { DesktopIcon, ExitIcon, EyeClosedIcon, EyeOpenIcon, PlayIcon, PlusIcon, ResetIcon, TrashIcon } from '@radix-ui/react-icons';
@@ -14,6 +14,7 @@ import { brandUrl } from '@/lib/brand';
 import { clearPackage, clipFiles, downloadPackage, packageStatus, type PackageStatus } from '@/lib/clips';
 import { ScreenSetting } from './screen-setting';
 import { BackgroundSetting } from './background-setting';
+import { useShowBusy } from '@/lib/show-busy';
 import { machineQuality, setMachineQuality } from '@/lib/quality';
 import { guessNameColumn, guessEnglishNameColumn, guessDepartmentColumn, parseFile, type Table } from '@/lib/parse';
 
@@ -103,6 +104,9 @@ export default function AdminPage() {
       setState((previous) => previous?.version === next.version && previous.drawCount === next.drawCount ? previous : next);
     } catch { /* Retain the last loaded state during temporary connection failures. */ }
   }, []);
+  // the card previews hold still while the show page (on the projector of an extended desktop) plays a draw
+  const showBusy = useShowBusy();
+  useEffect(() => { pausePreviews(showBusy); }, [showBusy]);
   useEffect(() => {
     reload();
     const id = window.setInterval(() => { if (!document.hidden) reload(); }, 4000);
