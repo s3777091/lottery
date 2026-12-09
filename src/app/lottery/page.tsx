@@ -601,7 +601,7 @@ export default function LotteryPage() {
         <div className="idle-screen" style={background === null || backgroundVideo ? undefined
           : { backgroundImage: `url(${background ? backgroundUrl(background) : DEFAULT_BACKGROUND})` }}>
           {backgroundVideo && <video key={backgroundVideo} ref={backdropRef} className="idle-backdrop" src={backgroundVideo} autoPlay muted loop playsInline />}
-          <div className="idle-veil" style={{ opacity: show?.settings.idleDim ?? 1 }} />
+          <div className="idle-veil" style={{ opacity: show?.settings.idleDim ?? 0 }} />
           <div className="idle-title">
             <h1>{show?.settings.title ?? 'YEAR END PARTY 2026'}</h1>
             <p>{show?.settings.subtitle ?? 'Tất niên · Đón Xuân Đinh Mùi 2027'}</p>

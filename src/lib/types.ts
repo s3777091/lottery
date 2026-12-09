@@ -80,7 +80,7 @@ export interface Settings {
   cardPlan?: CardPlanEntry[];
   /** Uploaded background of the idle screen (a file name from /api/backgrounds); empty plays the built-in one. */
   idleBackground?: string;
-  /** How dark the veil over the idle background is, 0 (none) to 1 (the designed veil, default). */
+  /** How dark the veil over the idle background is, 0 (none, default) to 1 (the full designed veil). */
   idleDim?: number;
   /** Show the small "CHẾ ĐỘ THỬ" badge on the projector while the test list is active (default on). */
   showModeBadge?: boolean;

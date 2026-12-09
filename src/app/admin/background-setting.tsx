@@ -49,7 +49,7 @@ export function BackgroundSetting({ settings, onChange, say }: { settings: Setti
   const [files, setFiles] = useState<BackgroundFile[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<number | null>(null);
-  const [dim, setDim] = useState(settings.idleDim ?? 1);
+  const [dim, setDim] = useState(settings.idleDim ?? 0);
   const dimTimer = useRef(0);
   const input = useRef<HTMLInputElement>(null);
   const current = settings.idleBackground || '';
