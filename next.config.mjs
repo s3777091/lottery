@@ -1,4 +1,4 @@
-import { execSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { PHASE_DEVELOPMENT_SERVER } from 'next/constants.js';
 
@@ -12,7 +12,8 @@ function appVersion() {
   try {
     // safe.directory: on the VM the checkout belongs to root while `next start` runs as the service user, and git
     // refuses a repository owned by someone else ("dubious ownership"); reading the last commit is harmless
-    return execSync('git -c safe.directory=* log -1 --format=%H|%cI|%s', { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    // no shell: it would read the | of the format as a pipe
+    return execFileSync('git', ['-c', 'safe.directory=*', 'log', '-1', '--format=%H|%cI|%s'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
   } catch {
     return '';
   }

@@ -6,7 +6,7 @@
 //      version.txt); data/, .env.local, node_modules and .next are never touched. LOTTERY_AUTO_UPDATE=0 turns it off;
 //   3. installs the libraries when package-lock.json changed, builds when the code changed;
 //   4. runs next start, and with --open opens Admin in the browser once it is ready.
-import { spawn, spawnSync, execSync } from 'node:child_process';
+import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -47,7 +47,7 @@ function localVersion() {
     if (t && !t.includes('$Format')) return t;
   } catch { /* none */ }
   if (isGit) {
-    try { return execSync('git log -1 --format=%H|%cI|%s', { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { /* no git */ }
+    try { return execFileSync('git', ['-c', 'safe.directory=*', 'log', '-1', '--format=%H|%cI|%s'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { /* no git */ }
   }
   return '';
 }
