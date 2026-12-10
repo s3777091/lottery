@@ -339,6 +339,10 @@ export async function replaceAbsent(s: State, drawId: string, personId: string):
   const lotusDraw = s.settings.lotusDraw;
   const lotusKey = lotusDraw && lotusDraw.mode === s.mode && lotusDraw.drawId === drawId ? lotusDraw.key : null;
   const { next, result } = selectReplacement(s, previous, secureInt, lotusKey);
+  // the dragon's person has now won (as the replacement): the dragon has nothing left to do
+  if (result.winner && s.settings.dragon?.mode === s.mode && s.settings.dragon.personId === result.winner.personId) {
+    next.settings = { ...next.settings, dragon: null };
+  }
   await save(next);
   if (!flagSamples || flagSamples.mode !== s.mode || flagSamples.time !== previous.time) {
     flagSamples = { mode: s.mode, time: previous.time, names: {} };

@@ -2,7 +2,7 @@
 
 import CardPreview, { pausePreviews } from './card-preview';
 import FolkPreview from './folk-preview';
-import { departmentChances, departmentRange, rebalanceDepartment } from '@/lib/eligibility';
+import { departmentChances, departmentRange, eligiblePeople, rebalanceDepartment } from '@/lib/eligibility';
 import { ArrowDownIcon, ArrowUpIcon, DesktopIcon, DownloadIcon, ExitIcon, EyeClosedIcon, EyeOpenIcon, PlayIcon, PlusIcon, ResetIcon, TrashIcon } from '@radix-ui/react-icons';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { CardPlanEntry, EffectPlanEntry, ListMode, RevealTiming, Settings, Person, State, Tier, TimingCurve, TimingKey, VideoQuality } from '@/lib/types';
@@ -427,8 +427,9 @@ function PeopleTab({ state, superAdmin, onChange, onSaved, say }: {
             {list.slice(0, 300).map((p, i) => {
               const hidden = hiddenIds.has(p.id);
               const label = hidden ? `${p.name} đang bị ẩn khỏi vòng quay — bấm để hiện lại` : `${p.name} đang có trong vòng quay — bấm để ẩn`;
-              const dragonOn = dragonId === p.id;
-              const dragonOff = !dragonOn && (hidden || cannotWin.has(p.id));
+              // someone who has won, is absent or hidden can never hold the dragon (nor show it lit)
+              const dragonOff = hidden || cannotWin.has(p.id);
+              const dragonOn = dragonId === p.id && !dragonOff;
               return (
                 <tr key={p.id} className={superAdmin && hidden ? 'person-hidden' : undefined}>
                   <td>{i + 1}</td><td>{p.name}</td><td>{p.englishName || '—'}</td><td className="muted">{p.department}</td>
@@ -622,7 +623,8 @@ function OddsTab({ state, superAdmin: nudge, onChange, say }: { state: State; su
           <button className="btn ghost" onClick={() => setSettings({ ...settings, departmentWeights: {} })}>Cân bằng giữa các đội</button>
         </div>
         {nudge && (() => {
-          const dragon = state.settings.dragon && state.settings.dragon.mode === state.mode ? state.people.find((p) => p.id === state.settings.dragon!.personId) : null;
+          // only someone who can still win: a dragon left on a winner, absentee or hidden person does nothing
+          const dragon = state.settings.dragon && state.settings.dragon.mode === state.mode ? eligiblePeople(state).find((p) => p.id === state.settings.dragon!.personId) : null;
           return dragon ? <p className="dragon-note"><DragonIcon size={16} /><span>Con rồng đang ưu tiên <b>{dragon.name}</b> ({dragon.department || 'không phòng ban'}): lượt quay tới người này trúng trước, hoa sen dùng chỗ kế tiếp (lượt một người thì hoa sen chờ lượt sau).</span></p> : null;
         })()}
       </div>
