@@ -267,6 +267,17 @@ function PeopleTab({ state, onSaved, say }: { state: State; onSaved: (s: State) 
     else setAsk('replace');
   };
 
+  // Eye icon: a hidden person stays on the list but never enters the draw.
+  const hiddenIds = useMemo(() => new Set(state.hidden), [state.hidden]);
+  const [toggling, setToggling] = useState<Set<string>>(() => new Set());
+  const toggleHidden = async (personId: string, hidden: boolean) => {
+    setToggling((s) => new Set(s).add(personId));
+    try {
+      onSaved(await api<State>('/api/action', 'POST', { type: 'hide', personId, hidden }));
+    } catch (e) { say((e as Error).message); }
+    setToggling((s) => { const next = new Set(s); next.delete(personId); return next; });
+  };
+
   const list = state.people.filter((p) => !q || `${p.name} ${p.englishName} ${p.department}`.toLowerCase().includes(q.toLowerCase()));
 
   return (
@@ -334,19 +345,27 @@ function PeopleTab({ state, onSaved, say }: { state: State; onSaved: (s: State) 
       )}
 
       <div className="row between">
-        <h2>{LIST_LABEL[state.mode]} <small className="muted">{state.people.length.toLocaleString('vi-VN')} người</small></h2>
+        <h2>{LIST_LABEL[state.mode]} <small className="muted">{state.people.length.toLocaleString('vi-VN')} người{hiddenIds.size > 0 && ` · ${hiddenIds.size.toLocaleString('vi-VN')} đang ẩn khỏi vòng quay`}</small></h2>
         <input className="search" placeholder="Tìm tên…" value={q} onChange={(e) => setQ(e.target.value)} />
       </div>
       {state.people.length === 0 ? (
         <p className="empty">Chưa có người tham gia. Hãy tải file XLSX/CSV ở trên.</p>
       ) : (
         <table className="grid">
-          <thead><tr><th>STT</th><th>Họ và Tên</th><th>English Name</th><th>Phòng Ban</th></tr></thead>
+          <thead><tr><th>STT</th><th>Họ và Tên</th><th>English Name</th><th>Phòng Ban</th><th className="actions">Vòng quay</th></tr></thead>
           <tbody>
             {list.slice(0, 300).map((p, i) => {
+              const hidden = hiddenIds.has(p.id);
+              const label = hidden ? `${p.name} đang bị ẩn khỏi vòng quay — bấm để hiện lại` : `${p.name} đang có trong vòng quay — bấm để ẩn`;
               return (
-                <tr key={p.id}>
+                <tr key={p.id} className={hidden ? 'person-hidden' : undefined}>
                   <td>{i + 1}</td><td>{p.name}</td><td>{p.englishName || '—'}</td><td className="muted">{p.department}</td>
+                  <td className="actions">
+                    <button className={'btn ghost small icon-only eye-toggle' + (hidden ? ' off' : '')} aria-label={label} title={label}
+                      disabled={toggling.has(p.id)} onClick={() => toggleHidden(p.id, !hidden)}>
+                      {hidden ? <EyeClosedIcon aria-hidden="true" /> : <EyeOpenIcon aria-hidden="true" />}
+                    </button>
+                  </td>
                 </tr>
               );
             })}

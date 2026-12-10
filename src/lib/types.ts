@@ -115,6 +115,8 @@ export interface Dataset {
   sourceFile: string;
   winners: Winner[];
   excluded: string[];
+  /** People the admin took out of the draw (eye icon); they stay on the list. */
+  hidden: string[];
   drawCount: number;
 }
 

@@ -76,6 +76,13 @@ create table if not exists absentees (
   primary key (mode, person_id)
 );
 
+-- People the admin hid with the eye icon: they stay on the list but are never drawn.
+create table if not exists hidden_people (
+  mode      text not null references datasets (mode) on delete cascade,
+  person_id text not null,
+  primary key (mode, person_id)
+);
+
 /* ---------------- upgrade from the first version (JSON columns) ---------------- */
 -- That version only ever ran against an empty database, so the old columns are dropped without copying.
 

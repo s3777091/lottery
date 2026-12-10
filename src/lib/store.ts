@@ -27,7 +27,7 @@ const defaultSettings = (): Settings => ({
   effect: 'alternate',
   videoQuality: '2k',
 });
-const emptyDataset = (): Dataset => ({ people: [], sourceFile: '', winners: [], excluded: [], drawCount: 0 });
+const emptyDataset = (): Dataset => ({ people: [], sourceFile: '', winners: [], excluded: [], hidden: [], drawCount: 0 });
 const defaultDoc = (): Doc => ({
   version: 1, mode: 'test', settings: defaultSettings(), command: null,
   lists: { test: emptyDataset(), real: emptyDataset() },
@@ -55,6 +55,7 @@ function normalizeDataset(raw: Partial<Dataset> | undefined): Dataset {
     sourceFile: d.sourceFile || '',
     winners: (d.winners || []).map((w) => omit({ ...w, englishName: w.englishName || '', department: w.department ?? legacyDepartment(w) }, LEGACY_WINNER_KEYS)),
     excluded: d.excluded || [],
+    hidden: d.hidden || [],
     drawCount: d.drawCount || 0,
   };
   // Older sessions could retain the round counter after their last result was deleted.
@@ -104,7 +105,7 @@ async function readDoc(): Promise<Doc> {
   if (!head.rows.length) return seedDatabase();
   const key = head.rows[0].version;
   if (cache && cacheKey === key) return cache;
-  const [app, sets, people, winners, absent] = await Promise.all([
+  const [app, sets, people, winners, absent, hidden] = await Promise.all([
     query<{ version: string; mode: ListMode; settings: Settings; command: Command | null }>('select version, mode, settings, command from app_state'),
     query<{ mode: ListMode; source_file: string; draw_count: number }>('select mode, source_file, draw_count from datasets'),
     query<{ mode: ListMode; id: string; name: string; english_name: string; department: string }>(
@@ -112,9 +113,10 @@ async function readDoc(): Promise<Doc> {
     query<{ mode: ListMode; draw_id: string; person_id: string; name: string; english_name: string; department: string; prize: string | null; effect: EffectId; time_ms: string }>(
       'select mode, draw_id, person_id, name, english_name, department, prize, effect, time_ms from winners order by mode, seq'),
     query<{ mode: ListMode; person_id: string }>('select mode, person_id from absentees'),
+    query<{ mode: ListMode; person_id: string }>('select mode, person_id from hidden_people order by mode, person_id'),
   ]);
   const lists: Record<string, Dataset> = {};
-  for (const r of sets.rows) lists[r.mode] = { people: [], sourceFile: r.source_file, winners: [], excluded: [], drawCount: r.draw_count };
+  for (const r of sets.rows) lists[r.mode] = { people: [], sourceFile: r.source_file, winners: [], excluded: [], hidden: [], drawCount: r.draw_count };
   for (const r of people.rows) lists[r.mode]?.people.push({ id: r.id, name: r.name, englishName: r.english_name, department: r.department });
   for (const r of winners.rows) {
     const w: Winner = { drawId: r.draw_id, personId: r.person_id, name: r.name, englishName: r.english_name, department: r.department, effect: r.effect, time: Number(r.time_ms) };
@@ -122,6 +124,7 @@ async function readDoc(): Promise<Doc> {
     lists[r.mode]?.winners.push(w);
   }
   for (const r of absent.rows) lists[r.mode]?.excluded.push(r.person_id);
+  for (const r of hidden.rows) lists[r.mode]?.hidden.push(r.person_id);
   const a = app.rows[0];
   cacheKey = a.version;
   return (cache = normalizeDoc({ version: Number(a.version), mode: a.mode, settings: a.settings, command: a.command, lists }));
@@ -189,6 +192,12 @@ async function writeDataset(q: Q, mode: ListMode, d: Dataset, prev: Dataset | un
       await q('insert into absentees (mode, person_id) select $1, unnest($2::text[]) on conflict do nothing', [mode, d.excluded]);
     }
   }
+  if (!prev || !same(prev.hidden, d.hidden)) {
+    await q('delete from hidden_people where mode = $1', [mode]);
+    if (d.hidden.length) {
+      await q('insert into hidden_people (mode, person_id) select $1, unnest($2::text[]) on conflict do nothing', [mode, d.hidden]);
+    }
+  }
 }
 
 async function writeDoc(doc: Doc, changed: ListMode[]) {
@@ -244,7 +253,7 @@ export async function load(): Promise<State> {
 export async function save(next: State): Promise<State> {
   const doc = await readDoc();
   const dataset: Dataset = {
-    people: next.people, sourceFile: next.sourceFile, winners: next.winners, excluded: next.excluded,
+    people: next.people, sourceFile: next.sourceFile, winners: next.winners, excluded: next.excluded, hidden: next.hidden,
     drawCount: !next.winners.length && !next.excluded.length ? 0 : next.drawCount,
   };
   const updated: Doc = {

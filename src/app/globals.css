@@ -576,3 +576,6 @@ input:focus, select:focus { border-color: var(--gold); }
 .confirm-dialog p { margin: 6px 0; color: var(--muted); }
 .confirm-dialog p b { color: var(--text); }
 .confirm-dialog .row { margin-top: 18px; justify-content: flex-end; }
+.grid tr.person-hidden td:not(.actions) { opacity: .4; text-decoration: line-through; text-decoration-color: rgba(248,239,224,.35); }
+.eye-toggle { color: var(--gold); }
+.eye-toggle.off { color: var(--muted); border-color: rgba(255,255,255,.12); }

@@ -1,6 +1,6 @@
 import type { Person, State, Winner } from './types';
 
-type DrawPool = Pick<State, 'people' | 'winners' | 'excluded'> & { settings: Pick<State['settings'], 'departmentWeights'> };
+type DrawPool = Pick<State, 'people' | 'winners' | 'excluded'> & { hidden?: string[]; settings: Pick<State['settings'], 'departmentWeights'> };
 
 export const departmentKey = (value: string) => value.trim().replace(/\s+/g, ' ').normalize('NFC').toLocaleLowerCase('vi');
 
@@ -14,7 +14,8 @@ export function departmentWinnerCounts(s: DrawPool): Map<string, number> {
 }
 
 export function eligiblePeople(s: DrawPool): Person[] {
-  const excluded = new Set([...s.excluded, ...s.winners.map((w) => w.personId)]);
+  // Hidden people (eye icon in the admin list) never enter the draw, the reel or the odds.
+  const excluded = new Set([...s.excluded, ...(s.hidden || []), ...s.winners.map((w) => w.personId)]);
   return s.people.filter((p) => !excluded.has(p.id));
 }
 

@@ -9,6 +9,7 @@ type Body =
   | { type: 'absent'; drawId: string; personId?: string }
   | { type: 'replaceAbsent'; drawId: string; personId: string }
   | { type: 'deleteWinner'; drawId: string; personId?: string }
+  | { type: 'hide'; personId: string; hidden: boolean }
   | { type: 'resetWinners' }
   | { type: 'resetSettings' }
   | { type: 'command'; command: CommandType };
@@ -17,7 +18,7 @@ export async function POST(req: Request) {
   const body = (await req.json()) as Body;
   return withLock(async () => {
   const s = { ...(await load()) };
-  if (body.type !== 'command') await audit(requestUser(req), `action:${body.type}`, { list: s.mode, ...('drawId' in body ? { drawId: body.drawId } : {}) });
+  if (body.type !== 'command') await audit(requestUser(req), `action:${body.type}`, { list: s.mode, ...('drawId' in body ? { drawId: body.drawId } : {}), ...(body.type === 'hide' ? { personId: body.personId, hidden: body.hidden } : {}) });
   switch (body.type) {
     case 'replaceAbsent': {
       const result = await replaceAbsent(s, body.drawId, body.personId);
@@ -44,6 +45,17 @@ export async function POST(req: Request) {
         s.winners = s.winners.filter((x) => x.drawId !== w.drawId);
         if (!s.excluded.includes(w.personId)) s.excluded = [...s.excluded, w.personId];
       }
+      break;
+    }
+    case 'hide': {
+      // Eye icon in the admin list: take a person out of the draw, or put them back.
+      if (typeof body.personId !== 'string' || typeof body.hidden !== 'boolean' || !s.people.some((p) => p.id === body.personId)) {
+        return NextResponse.json({ error: 'Người này không có trong danh sách.' }, { status: 400 });
+      }
+      const hidden = new Set(s.hidden);
+      if (body.hidden) hidden.add(body.personId);
+      else hidden.delete(body.personId);
+      s.hidden = [...hidden].sort();
       break;
     }
     case 'resetWinners':
