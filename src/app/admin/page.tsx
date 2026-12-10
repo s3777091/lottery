@@ -6,7 +6,7 @@ import { departmentChances, departmentRange, rebalanceDepartment } from '@/lib/e
 import { ArrowDownIcon, ArrowUpIcon, DesktopIcon, DownloadIcon, ExitIcon, EyeClosedIcon, EyeOpenIcon, PlayIcon, PlusIcon, ResetIcon, TrashIcon } from '@radix-ui/react-icons';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { CardPlanEntry, EffectPlanEntry, ListMode, RevealTiming, Settings, Person, State, Tier, TimingCurve, TimingKey, VideoQuality } from '@/lib/types';
-import { TIMING_CURVES, TIMING_CURVE_LABEL, TIMING_MAX, TIMING_MIN, LIST_LABEL, LIST_MODES, EFFECT_LABEL, GROUP_DRAW_EFFECTS, CARD_DRAW_EFFECTS, TIERS, TIER_LABEL, VIDEO_QUALITIES, cardDrawChoice, groupDrawChoice, scriptedEffect, isSingleDrawChoice, isTier, isWinnerCount, usesFolkPrint } from '@/lib/types';
+import { TIMING_CURVES, TIMING_CURVE_LABEL, TIMING_MAX, TIMING_MIN, LIST_LABEL, LIST_MODES, EFFECT_LABEL, GROUP_DRAW_EFFECTS, CARD_DRAW_EFFECTS, TIERS, TIER_LABEL, VIDEO_QUALITIES, cardDrawChoice, groupDrawChoice, scriptedEffect, isSingleDrawChoice, isTier, isWinnerCount, lotusQueue, usesFolkPrint } from '@/lib/types';
 import { TIMING_STRETCHES } from '@/engine/winner-card';
 import { FLAG_GAP, FLAG_NAME_DELAY } from '../lottery/group-fireworks';
 import { FLAG_REPLACEMENT_DELAY } from '../lottery/group-results';
@@ -106,6 +106,29 @@ export default function AdminPage() {
   const [tab, setTab] = useState<Tab>('people');
   const [msg, setMsg] = useState('');
   const say = (m: string) => { setMsg(m); window.setTimeout(() => setMsg(''), 3500); };
+  // Super Admin (Ctrl + Y, again to put it away; gone after a reload): the hidden tools of every tab —
+  // the list's download, eye and dragon buttons, the odds' lotus, arrows and edits.
+  const [superAdmin, setSuperAdmin] = useState(false);
+  const [notice, setNotice] = useState<{ on: boolean; at: number } | null>(null);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!e.ctrlKey || e.altKey || e.shiftKey || e.metaKey || e.code !== 'KeyY' || e.repeat) return;
+      // in a text field Ctrl + Y is still its redo
+      const t = e.target;
+      if (!(t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || (t instanceof HTMLElement && t.isContentEditable))) e.preventDefault();
+      setSuperAdmin((on) => {
+        setNotice({ on: !on, at: Date.now() });
+        return !on;
+      });
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+  useEffect(() => {
+    if (!notice) return;
+    const id = window.setTimeout(() => setNotice(null), notice.on ? 6000 : 2500);
+    return () => window.clearTimeout(id);
+  }, [notice]);
 
   const reload = useCallback(async () => {
     try {
@@ -134,6 +157,8 @@ export default function AdminPage() {
           <p className="muted">{LIST_LABEL[state.mode]}: {state.people.length.toLocaleString('vi-VN')} người · {state.winners.length} đã trúng</p>
         </div>
         <div className="admin-toolbar">
+          {superAdmin && <button className="super-admin-pill" onClick={() => { setSuperAdmin(false); setNotice({ on: false, at: Date.now() }); }}
+            title="Đang bật quyền Super Admin — bấm hoặc Ctrl + Y để tắt"><DragonIcon size={15} /> Super Admin</button>}
           <ListSwitch state={state} onChange={setState} say={say} />
           <span className="toolbar-sep" aria-hidden="true" />
           <SignedInUser />
@@ -145,13 +170,23 @@ export default function AdminPage() {
           <button key={k} className={tab === k ? 'active' : ''} onClick={() => setTab(k)}>{l}</button>
         ))}
       </nav>
-      {tab === 'people' && <PeopleTab state={state} onSaved={(s) => { setState(s); say('Đã lưu danh sách.'); }} say={say} />}
+      {tab === 'people' && <PeopleTab state={state} superAdmin={superAdmin} onChange={setState} onSaved={(s) => { setState(s); say('Đã lưu danh sách.'); }} say={say} />}
       {tab === 'prizes' && <PrizesTab timing={state.settings.revealTiming} seal={state.settings.groupSeal !== false} />}
       {tab === 'results' && <ResultsTab state={state} onChange={setState} />}
-      {tab === 'odds' && <OddsTab state={state} onChange={setState} say={say} />}
+      {tab === 'odds' && <OddsTab state={state} superAdmin={superAdmin} onChange={setState} say={say} />}
       {tab === 'show' && <ShowTab state={state} onChange={setState} say={say} />}
       {tab === 'local' && <LocalSetting />}
       {msg && <div className="toast">{msg}</div>}
+      {notice && (notice.on ? (
+        <div key={notice.at} className="super-admin-notice" role="status">
+          <DragonIcon size={30} />
+          <div>
+            <b>Đã kích hoạt quyền Super Admin</b>
+            <p>Các công cụ ẩn đã hiện ra (tải danh sách, ẩn người, con rồng, hoa sen, chỉnh tỷ lệ). Hãy dùng đúng mục đích — tránh lạm quyền khi sử dụng. Bấm Ctrl + Y lần nữa để tắt.</p>
+          </div>
+          <button className="icon-btn small" onClick={() => setNotice(null)} aria-label="Đóng thông báo">×</button>
+        </div>
+      ) : <div key={notice.at} className="toast" role="status">Đã tắt quyền Super Admin.</div>)}
     </main>
   );
 }
@@ -194,26 +229,16 @@ function ConfirmDialog({ title, confirm, cancel, danger, onConfirm, onCancel, on
 }
 
 /* ---------------- People ---------------- */
-function PeopleTab({ state, onSaved, say }: { state: State; onSaved: (s: State) => void; say: (m: string) => void }) {
+function PeopleTab({ state, superAdmin, onChange, onSaved, say }: {
+  state: State; superAdmin: boolean; onChange: (s: State) => void; onSaved: (s: State) => void; say: (m: string) => void;
+}) {
   const [table, setTable] = useState<Table | null>(null);
   const [file, setFile] = useState('');
   const [nameCol, setNameCol] = useState(0);
   const [englishNameCol, setEnglishNameCol] = useState(-1);
   const [departmentCol, setDepartmentCol] = useState(-1);
   const [q, setQ] = useState('');
-  // The list's download button stays out of sight until Ctrl + Y (again to put it away); it is gone after a reload.
-  const [download, setDownload] = useState(false);
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (!e.ctrlKey || e.altKey || e.shiftKey || e.metaKey || e.code !== 'KeyY' || e.repeat) return;
-      // in a text field Ctrl + Y is still its redo
-      const t = e.target;
-      if (!(t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || (t instanceof HTMLElement && t.isContentEditable))) e.preventDefault();
-      setDownload((on) => !on);
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  // The download, eye and dragon buttons stay out of sight until Super Admin (Ctrl + Y).
   const [busy, setBusy] = useState(false);
 
   const onFile = async (f: File | undefined) => {
@@ -301,6 +326,21 @@ function PeopleTab({ state, onSaved, say }: { state: State; onSaved: (s: State) 
     setToggling((s) => { const next = new Set(s); next.delete(personId); return next; });
   };
 
+  // The dragon: this person wins the next draw first (before the lotus); a second click takes it off.
+  const dragonId = state.settings.dragon && state.settings.dragon.mode === state.mode ? state.settings.dragon.personId : null;
+  const cannotWin = useMemo(() => new Set([...state.excluded, ...state.winners.map((w) => w.personId)]), [state.excluded, state.winners]);
+  const [dragoning, setDragoning] = useState(false);
+  const setDragon = async (p: Person) => {
+    if (dragoning) return;
+    setDragoning(true);
+    const on = dragonId !== p.id;
+    try {
+      onChange(await api<State>('/api/state', 'PUT', { settings: { dragon: on ? p.id : null } }));
+      say(on ? `Con rồng: lượt quay tới ${p.name} trúng trước (ưu tiên hơn hoa sen).` : `Đã bỏ con rồng của ${p.name}.`);
+    } catch (e) { say((e as Error).message); }
+    setDragoning(false);
+  };
+
   const list = state.people.filter((p) => !q || `${p.name} ${p.englishName} ${p.department}`.toLowerCase().includes(q.toLowerCase()));
 
   return (
@@ -368,10 +408,10 @@ function PeopleTab({ state, onSaved, say }: { state: State; onSaved: (s: State) 
       )}
 
       <div className="row between">
-        <h2>{LIST_LABEL[state.mode]} <small className="muted">{state.people.length.toLocaleString('vi-VN')} người{hiddenIds.size > 0 && ` · ${hiddenIds.size.toLocaleString('vi-VN')} đang ẩn khỏi vòng quay`}</small></h2>
+        <h2>{LIST_LABEL[state.mode]} <small className="muted">{state.people.length.toLocaleString('vi-VN')} người{superAdmin && hiddenIds.size > 0 && ` · ${hiddenIds.size.toLocaleString('vi-VN')} đang ẩn khỏi vòng quay`}</small></h2>
         <div className="row people-tools">
-          {download && <a className="btn gold small" href="/api/export?what=people&format=xlsx" download
-            title="Tải toàn bộ danh sách (.xlsx) · Ctrl + Y để ẩn nút">
+          {superAdmin && <a className="btn gold small" href="/api/export?what=people&format=xlsx" download
+            title="Tải toàn bộ danh sách (.xlsx) · Ctrl + Y để ẩn">
             <DownloadIcon aria-hidden="true" /> Tải danh sách
           </a>}
           <input className="search" placeholder="Tìm tên…" value={q} onChange={(e) => setQ(e.target.value)} />
@@ -381,20 +421,27 @@ function PeopleTab({ state, onSaved, say }: { state: State; onSaved: (s: State) 
         <p className="empty">Chưa có người tham gia. Hãy tải file XLSX/CSV ở trên.</p>
       ) : (
         <table className="grid">
-          <thead><tr><th>STT</th><th>Họ và Tên</th><th>English Name</th><th>Phòng Ban</th><th className="actions">Vòng quay</th></tr></thead>
+          {/* the tools' column is always there, only its content shows: Ctrl+Y never resizes the table */}
+          <thead><tr><th>STT</th><th>Họ và Tên</th><th>English Name</th><th>Phòng Ban</th><th className="actions people-tools-col">{superAdmin ? 'Vòng quay' : ''}</th></tr></thead>
           <tbody>
             {list.slice(0, 300).map((p, i) => {
               const hidden = hiddenIds.has(p.id);
               const label = hidden ? `${p.name} đang bị ẩn khỏi vòng quay — bấm để hiện lại` : `${p.name} đang có trong vòng quay — bấm để ẩn`;
+              const dragonOn = dragonId === p.id;
+              const dragonOff = !dragonOn && (hidden || cannotWin.has(p.id));
               return (
-                <tr key={p.id} className={hidden ? 'person-hidden' : undefined}>
+                <tr key={p.id} className={superAdmin && hidden ? 'person-hidden' : undefined}>
                   <td>{i + 1}</td><td>{p.name}</td><td>{p.englishName || '—'}</td><td className="muted">{p.department}</td>
-                  <td className="actions">
+                  <td className="actions people-tools-col">{superAdmin && <div className="person-tools">
+                    <button className={'icon-btn small dragon' + (dragonOn ? ' on' : '')} disabled={dragonOff || dragoning} onClick={() => setDragon(p)}
+                      aria-pressed={dragonOn} aria-label={dragonOn ? `Bỏ con rồng của ${p.name}` : `Con rồng: lượt tới ${p.name} trúng trước`}
+                      title={dragonOn ? 'Lượt quay tới người này trúng trước (ưu tiên hơn hoa sen). Bấm để bỏ.'
+                        : dragonOff ? 'Người này không thể trúng nữa (đã trúng, vắng mặt hoặc đang ẩn)' : 'Con rồng: lượt quay tới người này trúng trước, ưu tiên hơn hoa sen'}><DragonIcon /></button>
                     <button className={'btn ghost small icon-only eye-toggle' + (hidden ? ' off' : '')} aria-label={label} title={label}
                       disabled={toggling.has(p.id)} onClick={() => toggleHidden(p.id, !hidden)}>
                       {hidden ? <EyeClosedIcon aria-hidden="true" /> : <EyeOpenIcon aria-hidden="true" />}
                     </button>
-                  </td>
+                  </div>}</td>
                 </tr>
               );
             })}
@@ -461,20 +508,53 @@ function ResultsTab({ state, onChange }: { state: State; onChange: (s: State) =>
 }
 
 /* ---------------- Department odds ---------------- */
-function OddsTab({ state, onChange, say }: { state: State; onChange: (s: State) => void; say: (m: string) => void }) {
+/** The dragon: one person wins the next draw first, ahead of the lotus. */
+function DragonIcon({ size = 17 }: { size?: number }) {
+  // "dragon" from Tabler Icons (tabler.io/icons, MIT licence, © Paweł Kuna)
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M10.706 8.849L5 5.548L3 12l3.5-1.973L7 13l3.555-1.385" />
+      <path d="M15 9c0 3.5 4 3 4 7c0 3-3 5-5.5 5s-6-.5-6.5-5c2 2 6.592 3.043 7.5 1c1.094-2.461-4-3.459-4-6.5c0-2.062.5-2.5 1.8-3.2" />
+      <path d="M18 6a3 3 270 1 0-3 3h5l1-3z" />
+      <path d="M15 3H7l5 3" />
+    </svg>
+  );
+}
+
+function LotusIcon() {
+  return (
+    <svg width={17} height={17} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.5} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M12 3.5c2 2.2 3 4.7 3 7.4 0 3-1.1 5.3-3 7.1-1.9-1.8-3-4.1-3-7.1 0-2.7 1-5.2 3-7.4Z" fill="currentColor" fillOpacity={0.22} />
+      <path d="M12 18c-.9-3.6-3.1-6.1-6.8-7.3-.5 3.9 1.3 6.6 6.8 7.3Z" />
+      <path d="M12 18c.9-3.6 3.1-6.1 6.8-7.3.5 3.9-1.3 6.6-6.8 7.3Z" />
+      <path d="M12 18c-3.6.4-6.9-.7-9.5-3.4 1.7-.8 3.4-1 5.1-.6M12 18c3.6.4 6.9-.7 9.5-3.4-1.7-.8-3.4-1-5.1-.6" />
+      <path d="M7 21h10" />
+    </svg>
+  );
+}
+
+function OddsTab({ state, superAdmin: nudge, onChange, say }: { state: State; superAdmin: boolean; onChange: (s: State) => void; say: (m: string) => void }) {
   const [settings, setSettings] = useState(state.settings);
-  // hidden nudge arrows: Ctrl+Y shows/hides them
-  const [nudge, setNudge] = useState(false);
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey && e.key.toLowerCase() === 'y') { e.preventDefault(); setNudge((on) => !on); }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  // the lotus, the arrows and the edits show only with Super Admin (Ctrl+Y)
   const chances = departmentChances({ ...state, settings });
   const editable = chances.filter((x) => x.eligible > 0).length > 1;
   const [nudging, setNudging] = useState(false);
+  // The lotuses in click order: number 1 is used by the next draw that has a place for it, then 2, and so on.
+  const lotuses = lotusQueue(state.settings, state.mode);
+  // A click puts the department at the end of the queue; a second click takes it out and the ones after move up.
+  const setLotus = async (g: (typeof chances)[number]) => {
+    if (nudging) return;
+    setNudging(true);
+    const on = !lotuses.includes(g.key);
+    try {
+      const next = await api<State>('/api/state', 'PUT', { settings: { lotus: g.key } });
+      setSettings(next.settings);
+      onChange(next);
+      const turn = lotusQueue(next.settings, next.mode).indexOf(g.key) + 1;
+      say(on ? `Hoa sen ${turn}: ${g.name} chắc chắn có một người trúng ở lượt có hoa sen thứ ${turn}.` : `Đã bỏ hoa sen của ${g.name}.`);
+    } catch (e) { say((e as Error).message); }
+    setNudging(false);
+  };
   const save = async (departmentWeights: State['settings']['departmentWeights'], saved = (_next: State) => 'Đã lưu tỷ lệ.') => {
     try {
       const next = await api<State>('/api/state', 'PUT', { settings: { departmentWeights } });
@@ -505,7 +585,9 @@ function OddsTab({ state, onChange, say }: { state: State; onChange: (s: State) 
         <table className="grid"><thead><tr><th>Đội/phòng ban</th><th>Đã trúng</th><th>Còn hợp lệ</th><th>Tỷ lệ trúng</th><th>Trạng thái</th><th className="odds-nudge-col" aria-label={nudge ? 'Tăng/giảm tỷ lệ' : undefined} /></tr></thead>
           <tbody>{chances.map((g) => <tr key={g.name}><td>{g.name}</td>
             <td>{g.wonCount}</td><td>{g.eligible}</td>
-            <td><div className="department-percent"><input type="text" inputMode="decimal" aria-label={g.name + ' (%)'} key={`${g.key}:${g.percent}`} defaultValue={g.percent.toFixed(2).replace('.', ',')} disabled={!g.eligible || chances.filter((x) => x.eligible > 0).length === 1} onBlur={(e) => {
+            <td><div className="department-percent"><input type="text" inputMode="decimal" aria-label={g.name + ' (%)'} key={`${g.key}:${g.percent}`} defaultValue={g.percent.toFixed(2).replace('.', ',')} disabled={!g.eligible || chances.filter((x) => x.eligible > 0).length === 1}
+              readOnly={!nudge} tabIndex={nudge ? undefined : -1} className={nudge ? undefined : 'locked'} onBlur={(e) => {
+              if (!nudge) return;
               const displayed = g.percent.toFixed(2).replace('.', ',');
               const text = e.target.value.trim().replace('.', ',');
               if (text === displayed) { e.target.value = displayed; return; }
@@ -522,7 +604,12 @@ function OddsTab({ state, onChange, say }: { state: State; onChange: (s: State) 
               const live = g.eligible > 0 && editable;
               const range = live ? departmentRange(chances, g.key) : { min: g.percent, max: g.percent };
               const atMax = g.percent >= range.max - 1e-9, atMin = g.percent <= range.min + 1e-9;
+              const turn = lotuses.indexOf(g.key) + 1, lotusOn = turn > 0;
               return <td className="odds-nudge-col"><div className="odds-nudge">
+                <button className={lotusOn ? 'icon-btn small lotus on' : 'icon-btn small lotus'} disabled={(!g.eligible && !lotusOn) || nudging} onClick={() => setLotus(g)}
+                  aria-pressed={lotusOn} aria-label={lotusOn ? `Hoa sen thứ ${turn} của ${g.name}, bấm để bỏ` : `Thêm hoa sen cho ${g.name}`}
+                  title={lotusOn ? `Hoa sen thứ ${turn}: lượt có hoa sen thứ ${turn} chắc chắn có người phòng này trúng. Bấm để bỏ.` : `Thêm hoa sen (thứ ${lotuses.length + 1}): một lượt sắp tới chắc chắn có người phòng này trúng`}>
+                  <LotusIcon />{lotusOn && <span className="lotus-turn" aria-hidden="true">{turn}</span>}</button>
                 <button className="icon-btn small" disabled={!live || atMax || nudging} onClick={() => nudgeBy(g, 1)}
                   aria-label={`Tăng tỷ lệ ${g.name}`} title={atMax ? `Tối đa ${pct(range.max)}` : 'Tăng 1% và lưu ngay'}><ArrowUpIcon aria-hidden="true" /></button>
                 <button className="icon-btn small" disabled={!live || atMin || nudging} onClick={() => nudgeBy(g, -1)}
@@ -530,10 +617,14 @@ function OddsTab({ state, onChange, say }: { state: State; onChange: (s: State) 
               </div></td>;
             })()}</tr>)}</tbody>
         </table>
-        <div className="row">
+        <div className={nudge ? 'row' : 'row odds-actions-hidden'} aria-hidden={!nudge} inert={!nudge}>
           <button className="btn gold" onClick={() => save(settings.departmentWeights || {})}>Lưu tỷ lệ</button>
           <button className="btn ghost" onClick={() => setSettings({ ...settings, departmentWeights: {} })}>Cân bằng giữa các đội</button>
         </div>
+        {nudge && (() => {
+          const dragon = state.settings.dragon && state.settings.dragon.mode === state.mode ? state.people.find((p) => p.id === state.settings.dragon!.personId) : null;
+          return dragon ? <p className="dragon-note"><DragonIcon size={16} /><span>Con rồng đang ưu tiên <b>{dragon.name}</b> ({dragon.department || 'không phòng ban'}): lượt quay tới người này trúng trước, hoa sen dùng chỗ kế tiếp (lượt một người thì hoa sen chờ lượt sau).</span></p> : null;
+        })()}
       </div>
     </section>
   );

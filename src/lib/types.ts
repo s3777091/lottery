@@ -82,6 +82,19 @@ export interface Settings {
   idleDim?: number;
   /** Show the small "CHẾ ĐỘ THỬ" badge on the projector while the test list is active (default on). */
   showModeBadge?: boolean;
+  /**
+   * The lotuses (Admin › Tỷ lệ, Ctrl+Y), in the order they were clicked: each draw of list `mode` that has a place
+   * for it gives one prize to someone of the first department `key` (a departmentKey) of that list, then drops it.
+   * Read it with lotusQueue (an older copy kept a single entry).
+   */
+  lotus?: LotusEntry[] | LotusEntry | null;
+  /** The place the last lotus filled: a replacement for it (absent winner) stays in that department. Server only. */
+  lotusDraw?: { drawId: string; key: string; mode: ListMode } | null;
+  /**
+   * The dragon (Admin › Danh sách người chơi, Ctrl+Y): person `personId` of list `mode` takes the next draw's first
+   * place, ahead of the lotus. Cleared by that draw, or when the person is hidden.
+   */
+  dragon?: { personId: string; mode: ListMode } | null;
   /** One-off pick for the very next draw (set from the projector or admin); cleared once that draw happens. */
   nextEffect?: EffectId | 'random' | null;
 }
@@ -248,4 +261,21 @@ export function scriptedEffect(settings: Settings, drawCount: number): EffectId 
   }
   const effect = mode === 'alternate' ? 'random' : cardDrawChoice(mode);
   return effect === 'random' ? CARD_DRAW_EFFECTS[drawCount % CARD_DRAW_EFFECTS.length] : effect;
+}
+
+/** One lotus of the queue (Settings.lotus). */
+export type LotusEntry = { key: string; mode: ListMode };
+/** The lotus queue in click order (all lists); accepts the single entry an older copy stored. */
+export function lotusEntries(settings: Pick<Settings, 'lotus'>): LotusEntry[] {
+  const raw = settings.lotus;
+  const list = Array.isArray(raw) ? raw : raw ? [raw] : [];
+  return list.filter((e): e is LotusEntry => !!e && typeof e.key === 'string' && (e.mode === 'test' || e.mode === 'real'));
+}
+/** The department keys queued for list `mode`, first = the next lotus to be used. */
+export const lotusQueue = (settings: Pick<Settings, 'lotus'>, mode: ListMode) => lotusEntries(settings).filter((e) => e.mode === mode).map((e) => e.key);
+/** The queue without the first lotus of list `mode` (that one was used). */
+export function lotusShift(settings: Pick<Settings, 'lotus'>, mode: ListMode): LotusEntry[] {
+  const all = lotusEntries(settings);
+  const at = all.findIndex((e) => e.mode === mode);
+  return at < 0 ? all : [...all.slice(0, at), ...all.slice(at + 1)];
 }

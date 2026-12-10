@@ -176,24 +176,83 @@ export function selectDepartment(chances: ReturnType<typeof departmentChances>, 
   });
 }
 
-/** The complete selection used by the server, testable without writing draw results. */
-export function selectWinner(s: DrawPool, randomInt: (max: number) => number) {
+/**
+ * The complete selection used by the server, testable without writing draw results.
+ * `lotusKey` (the lotus in Admin › Tỷ lệ): the pick is one of that department's people who can still win, each
+ * equally likely; when nobody there can win any more, the usual odds decide.
+ */
+export function selectWinner(s: DrawPool, randomInt: (max: number) => number, lotusKey?: string | null) {
   const pool = eligiblePeople(s);
   if (!pool.length) return null;
   const chances = departmentChances(s);
+  if (lotusKey) {
+    const people = pool.filter((p) => departmentKey(p.department) === lotusKey);
+    if (people.length) {
+      const index = randomInt(people.length);
+      if (!Number.isInteger(index) || index < 0 || index >= people.length) throw new Error('Invalid person selection');
+      return { winner: people[index], pool, chances, lotus: true };
+    }
+  }
   if (chances.reduce((sum, g) => sum + g.tickets, 0) !== DRAW_TICKETS) throw new Error('Invalid probability total');
   const team = selectDepartment(chances, randomInt(DRAW_TICKETS));
   if (!team) throw new Error('Draw did not select a department');
   const people = pool.filter((p) => departmentKey(p.department) === team.key);
   const index = randomInt(people.length);
   if (!Number.isInteger(index) || index < 0 || index >= people.length) throw new Error('Invalid person selection');
-  return { winner: people[index], pool, chances };
+  return { winner: people[index], pool, chances, lotus: false };
 }
 
-/** Release one prize and draw again using the remaining eligible people and current department odds. */
-export function selectReplacement<T extends DrawPool>(s: T, previous: Winner, randomInt: (max: number) => number) {
+/**
+ * The people of one round, as the server draws them: up to `count` picks, each made with the odds after the picks
+ * before it (a team that just won is penalised at once). With a lotus team the first pick comes from that team; the
+ * rest follow the usual odds, so the team can still win again, only less likely. The lotus person is then put at a
+ * random place in the round, so the order on the flag gives nothing away.
+ *
+ * The dragon (`dragonId`, Admin › Danh sách with Ctrl+Y) comes before the lotus: that one person takes the round's
+ * first place when they can still win. The lotus then has the next place; in a one-person round it gets no place and
+ * stays armed for the following draw (`lotusTurn` false).
+ * Returns null when nobody can win; `lotus` / `dragon` are the people they gave (null when not used).
+ */
+export function pickRound(s: DrawPool, count: number, randomInt: (max: number) => number, lotusKey?: string | null, dragonId?: string | null) {
+  const pool = eligiblePeople(s);
+  if (!pool.length) return null;
+  const dragon = dragonId ? pool.find((p) => p.id === dragonId) ?? null : null;
+  const picked: Person[] = [];
+  const winners: Pick<Winner, 'personId' | 'department'>[] = [...s.winners];
+  const add = (p: Person) => { picked.push(p); winners.push({ personId: p.id, department: p.department }); };
+  const total = Math.min(Math.max(1, Math.floor(count) || 1), pool.length);
+  if (dragon) add(dragon);
+  const lotusTurn = picked.length < total;
+  let lotus: Person | null = null;
+  if (lotusTurn) {
+    const first = selectWinner({ ...s, winners: winners as Winner[] }, randomInt, lotusKey);
+    if (first) {
+      add(first.winner);
+      if (first.lotus) lotus = first.winner;
+    }
+  }
+  while (picked.length < total) {
+    const next = selectWinner({ ...s, winners: winners as Winner[] }, randomInt);
+    if (!next) break;
+    add(next.winner);
+  }
+  // the dragon and lotus people go to random places among the rest, so the order on the flag gives nothing away
+  const special = [dragon, lotus].filter((p): p is Person => p !== null);
+  if (special.length && picked.length > 1) {
+    const rest = picked.filter((p) => !special.includes(p));
+    for (const p of special) rest.splice(randomInt(rest.length + 1), 0, p);
+    picked.splice(0, picked.length, ...rest);
+  }
+  return { people: picked, pool, lotus, dragon, lotusTurn };
+}
+
+/**
+ * Release one prize and draw again using the remaining eligible people and current department odds.
+ * `lotusKey`: the place was the lotus pick, so its replacement comes from the same department while anyone there can win.
+ */
+export function selectReplacement<T extends DrawPool>(s: T, previous: Winner, randomInt: (max: number) => number, lotusKey?: string | null) {
   const next = { ...s, excluded: [...s.excluded, previous.personId], winners: s.winners.filter(w => w.drawId !== previous.drawId) };
-  const selection = selectWinner(next, randomInt);
+  const selection = selectWinner(next, randomInt, lotusKey);
   const names: string[] = [];
   let winner: Winner | null = null;
   if (selection) {

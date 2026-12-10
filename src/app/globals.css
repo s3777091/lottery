@@ -343,8 +343,15 @@ input:focus, select:focus { border-color: var(--gold); }
 
 .department-percent { display: flex; align-items: center; gap: 8px; max-width: 140px; }
 .department-percent input:disabled { opacity: .5; cursor: not-allowed; }
+.department-percent input { text-align: right; font-variant-numeric: tabular-nums; }
 .odds-nudge { display: flex; gap: 6px; }
-.grid .odds-nudge-col { width: 76px; min-width: 76px; padding-left: 0; padding-right: 0; }
+.grid .odds-nudge-col { width: 104px; min-width: 104px; padding-left: 0; padding-right: 0; }
+.icon-btn.lotus { position: relative; }
+.lotus-turn { position: absolute; top: -7px; right: -7px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 99px; background: var(--gold); color: #1a1208; font: 800 10px/16px var(--ui); text-align: center; font-variant-numeric: tabular-nums; box-shadow: 0 0 0 2px #0b0d16; pointer-events: none; }
+.icon-btn.lotus.on { color: #ffd38a; border-color: var(--gold); background: #f6c96a26; box-shadow: 0 0 10px #f6c96a55; }
+/* locked (Ctrl+Y off): reads as plain text, same size, so nothing moves when it unlocks */
+.grid .department-percent input.locked[readonly] { border-color: transparent; background: transparent; pointer-events: none; }
+.odds-actions-hidden { visibility: hidden; }
 .icon-btn.small { width: 28px; height: 28px; border-radius: 8px; }
 .icon-btn:disabled { opacity: .35; cursor: not-allowed; }
 .icon-btn:disabled:hover { color: var(--muted); border-color: var(--line); background: transparent; }
@@ -602,6 +609,32 @@ input:focus, select:focus { border-color: var(--gold); }
 .grid tr.person-hidden td:not(.actions) { opacity: .4; text-decoration: line-through; text-decoration-color: rgba(248,239,224,.35); }
 .eye-toggle { color: var(--gold); }
 .eye-toggle.off { color: var(--muted); border-color: rgba(255,255,255,.12); }
+
+/* ---------- Super Admin (Ctrl + Y): hidden tools of the list and the odds ---------- */
+/* the tools' column keeps its size with Super Admin off, so the table never moves */
+.grid .people-tools-col { width: 96px; min-width: 96px; }
+.grid td.people-tools-col { height: 49px; }
+.person-tools { display: inline-flex; align-items: center; gap: 8px; vertical-align: middle; }
+.person-tools .eye-toggle { margin: 0; }
+.icon-btn.dragon { color: var(--muted); }
+.icon-btn.dragon:not(:disabled):hover { color: #ff9b72; border-color: #ff9b72; }
+.icon-btn.dragon.on { color: #ffb08a; border-color: #ff8a5c; background: #ff7a4a24; box-shadow: 0 0 10px #ff7a4a66; }
+.dragon-note { display: flex; align-items: center; gap: 8px; margin: 12px 0 0; padding: 8px 12px; border-radius: 10px; border: 1px solid #ff8a5c55; background: #ff7a4a14; color: var(--muted); font-size: 13px; }
+.dragon-note svg { flex: none; color: #ffb08a; }
+.dragon-note b { color: var(--text); }
+.super-admin-pill { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; border-radius: 999px; border: 1px solid #ff8a5c88; background: #ff7a4a1c; color: #ffb08a; font: 600 12px/1 var(--ui); letter-spacing: .02em; cursor: pointer; }
+.super-admin-pill:hover { background: #ff7a4a33; }
+.super-admin-notice { position: fixed; top: 20px; left: 50%; transform: translateX(-50%); z-index: 60; display: flex; align-items: flex-start; gap: 14px;
+  width: min(520px, calc(100vw - 32px)); padding: 16px 16px 16px 18px; border-radius: 14px; border: 1px solid #ff8a5c99;
+  background: linear-gradient(135deg, rgba(40, 16, 12, .97), rgba(16, 12, 30, .97)); box-shadow: 0 12px 40px rgba(0, 0, 0, .55), 0 0 24px #ff7a4a33;
+  animation: super-admin-in .35s cubic-bezier(.2, .9, .3, 1.2); }
+.super-admin-notice > svg { flex: none; color: #ffb08a; margin-top: 2px; }
+.super-admin-notice > div { flex: 1; min-width: 0; }
+.super-admin-notice b { display: block; color: #ffd2b8; font-size: 15px; letter-spacing: .01em; }
+.super-admin-notice p { margin: 4px 0 0; color: var(--muted); font-size: 13px; line-height: 1.5; }
+.super-admin-notice .icon-btn { font-size: 18px; line-height: 1; }
+@keyframes super-admin-in { from { opacity: 0; transform: translate(-50%, -12px); } }
+@media (prefers-reduced-motion: reduce) { .super-admin-notice { animation: none; } }
 
 /* ---------- Admin › Cài đặt local (local-setting.tsx): a guide from a bare machine ---------- */
 .lg { --lg-bg: #10121c; --lg-line: #252a3c; --lg-soft: #c9cbd4; --lg-green: #6fd39b; max-width: 1080px; }

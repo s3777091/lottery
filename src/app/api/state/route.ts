@@ -1,8 +1,8 @@
 import { NextResponse } from 'next/server';
 import { load, save, setMode, showState, stateTag, withLock } from '@/lib/store';
 import type { CardPlanEntry, Person, RevealTiming, Settings, State, TimingKey } from '@/lib/types';
-import { EFFECT_LABEL, TIMING_KEYS, TIMING_MAX, TIMING_MIN, isBackgroundName, isTimingCurve, isFolkPrint, isListMode, isSingleDrawChoice, isTier, isVideoQuality, isWinnerCount } from '@/lib/types';
-import { departmentKey } from '@/lib/eligibility';
+import { EFFECT_LABEL, TIMING_KEYS, TIMING_MAX, TIMING_MIN, lotusEntries, isBackgroundName, isTimingCurve, isFolkPrint, isListMode, isSingleDrawChoice, isTier, isVideoQuality, isWinnerCount } from '@/lib/types';
+import { departmentChances, departmentKey, eligiblePeople } from '@/lib/eligibility';
 import { localMode, requestUser } from '@/lib/auth';
 import { audit } from '@/lib/db';
 
@@ -30,6 +30,26 @@ export async function PUT(req: Request) {
     const next = await withLock(() => setMode(mode));
     await audit(requestUser(req), `mode:${mode}`);
     return NextResponse.json(next);
+  }
+  // The lotus is sent as a department key (or null to take it off); the server ties it to the active list.
+  // lotusDraw is the server's own record.
+  let lotus: string | null | undefined;
+  // The dragon is sent as a person id of the active list (or null to take it off).
+  let dragon: string | null | undefined;
+  if (body.settings) {
+    const raw: unknown = (body.settings as { lotus?: unknown }).lotus;
+    if (raw !== undefined && raw !== null && (typeof raw !== 'string' || !raw.trim() || raw.length > 200)) {
+      return NextResponse.json({ error: 'Phòng ban không hợp lệ.' }, { status: 400 });
+    }
+    lotus = raw === undefined ? undefined : raw === null ? null : departmentKey(raw);
+    const rawDragon: unknown = (body.settings as { dragon?: unknown }).dragon;
+    if (rawDragon !== undefined && rawDragon !== null && (typeof rawDragon !== 'string' || !rawDragon || rawDragon.length > 1000)) {
+      return NextResponse.json({ error: 'Người được chọn không hợp lệ.' }, { status: 400 });
+    }
+    dragon = rawDragon as string | null | undefined;
+    delete body.settings.lotus;
+    delete body.settings.dragon;
+    delete body.settings.lotusDraw;
   }
   if (body.settings?.videoQuality !== undefined && !isVideoQuality(body.settings.videoQuality)) {
     return NextResponse.json({ error: 'Chất lượng video không hợp lệ.' }, { status: 400 });
@@ -129,12 +149,29 @@ export async function PUT(req: Request) {
   if (body.settings) {
     s.settings = { ...s.settings, ...body.settings };
   }
+  if (lotus !== undefined) {
+    // A department key toggles that lotus: a new one joins the end of the queue (click order), a queued one leaves
+    // it and the ones after it move up. null clears this list's queue.
+    const all = lotusEntries(s.settings);
+    const queued = lotus !== null && all.some((e) => e.mode === s.mode && e.key === lotus);
+    if (lotus !== null && !queued && !departmentChances(s).some((g) => g.key === lotus && g.eligible > 0)) {
+      return NextResponse.json({ error: 'Phòng ban này không còn ai có thể trúng.' }, { status: 400 });
+    }
+    const others = all.filter((e) => e.mode !== s.mode || (lotus !== null && e.key !== lotus));
+    s.settings = { ...s.settings, lotus: lotus === null || queued ? others : [...all, { key: lotus, mode: s.mode }] };
+  }
+  if (dragon !== undefined) {
+    if (dragon !== null && !eligiblePeople(s).some((p) => p.id === dragon)) {
+      return NextResponse.json({ error: 'Người này không thể trúng nữa (đã trúng, vắng mặt hoặc đang ẩn).' }, { status: 400 });
+    }
+    s.settings = { ...s.settings, dragon: dragon === null ? null : { personId: dragon, mode: s.mode } };
+  }
   await audit(requestUser(req), 'state:update', {
     list: s.mode,
     people: body.people ? body.people.length : undefined,
     sourceFile: body.sourceFile,
     clearWinners: body.people && body.clearWinners === true ? true : undefined,
-    settings: body.settings ? Object.keys(body.settings) : undefined,
+    settings: body.settings ? [...Object.keys(body.settings), ...(lotus !== undefined ? ['lotus'] : []), ...(dragon !== undefined ? ['dragon'] : [])] : undefined,
   });
   return NextResponse.json(await save(s));
   });

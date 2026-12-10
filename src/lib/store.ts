@@ -3,8 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import type { Command, Dataset, DrawPlan, EffectId, ListMode, Person, Replacement, Settings, ShowState, State, Winner } from './types';
-import { CARD_DRAW_EFFECTS, GROUP_DRAW_EFFECTS, LIST_MODES, TIERS, isVideoQuality, plannedCard, plannedEffect, plannedWinnerCount, usesFolkPrint } from './types';
-import { eligiblePeople, reelNames, selectReplacement, selectWinner } from './eligibility';
+import { CARD_DRAW_EFFECTS, GROUP_DRAW_EFFECTS, LIST_MODES, TIERS, isVideoQuality, lotusEntries, lotusShift, plannedCard, plannedEffect, plannedWinnerCount, usesFolkPrint } from './types';
+import { departmentKey, eligiblePeople, pickRound, reelNames, selectReplacement } from './eligibility';
 import { query, transaction, dbEnabled } from './db';
 import { localMode } from './auth';
 
@@ -315,7 +315,8 @@ export function showState(s: State, flagTime?: number): ShowState {
       passingNames: flagSamples?.mode === s.mode && flagSamples.time === flagTime ? flagSamples.names : {} } }),
     version: s.version,
     mode: s.mode,
-    settings: s.settings,
+    // the projector never learns about the lotus or the dragon
+    settings: omit(s.settings, ['lotus', 'lotusDraw', 'dragon']),
     eligible: eligiblePeople(s).length,
     command: s.command,
     drawCount: s.drawCount,
@@ -334,7 +335,10 @@ export async function replaceAbsent(s: State, drawId: string, personId: string):
     if (!s.excluded.includes(personId)) return null;
     return { winner: previous || null, names: previous ? reelNames(s, previous, secureInt) : [] };
   }
-  const { next, result } = selectReplacement(s, previous, secureInt);
+  // the lotus place keeps its department
+  const lotusDraw = s.settings.lotusDraw;
+  const lotusKey = lotusDraw && lotusDraw.mode === s.mode && lotusDraw.drawId === drawId ? lotusDraw.key : null;
+  const { next, result } = selectReplacement(s, previous, secureInt, lotusKey);
   await save(next);
   if (!flagSamples || flagSamples.mode !== s.mode || flagSamples.time !== previous.time) {
     flagSamples = { mode: s.mode, time: previous.time, names: {} };
@@ -355,8 +359,16 @@ function shuffle<T>(a: T[]): T[] {
 export function draw(): Promise<DrawPlan | { error: string }> {
   return withLock(async () => {
     const s = await load();
-    const first = selectWinner(s, secureInt);
-    if (!first) return { error: 'Không còn người nào đủ điều kiện để quay.' };
+    // The first lotus queued for this list (click order) gives one prize to its department. Lotuses ahead of it
+    // whose department has nobody left who can win are dropped, so the next one in line is used.
+    const canWin = new Set(eligiblePeople(s).map((p) => departmentKey(p.department)));
+    let queue = lotusEntries(s.settings);
+    while (queue.some((e) => e.mode === s.mode) && !canWin.has(queue.find((e) => e.mode === s.mode)!.key)) queue = lotusShift({ lotus: queue }, s.mode);
+    const lotusKey = queue.find((e) => e.mode === s.mode)?.key ?? null;
+    // the dragon goes first: its person takes the round's first place, the lotus the next one
+    const dragonId = s.settings.dragon && s.settings.dragon.mode === s.mode ? s.settings.dragon.personId : null;
+    const round = pickRound(s, plannedWinnerCount(s.settings, s.drawCount), secureInt, lotusKey, dragonId);
+    if (!round) return { error: 'Không còn người nào đủ điều kiện để quay.' };
     // Priority: one-off pick for this draw > per-draw script > default mode.
     const planned = plannedEffect(s.settings, s.drawCount).effect;
     // A group round rolls only between the Pháo Hoa Đêm Xuân clips, the ones that lead into the print;
@@ -365,7 +377,7 @@ export function draw(): Promise<DrawPlan | { error: string }> {
     const effect: EffectId = planned === 'random' ? rollFrom[secureInt(rollFrom.length)] : planned;
     // A one-person reveal uses the card selected for the round.
     const cardColor = plannedCard(s.settings, s.drawCount) ?? TIERS[secureInt(TIERS.length)];
-    const { winner, pool } = first;
+    const { pool } = round;
     const time = Date.now();
     const winners: Winner[] = [];
     const next: State = { ...s, winners: [...s.winners], drawCount: s.drawCount + 1 };
@@ -377,17 +389,21 @@ export function draw(): Promise<DrawPlan | { error: string }> {
       winners.push(record);
       next.winners.push(record);
     };
-    recordWinner(winner);
-    const count = Math.min(plannedWinnerCount(s.settings, s.drawCount), pool.length);
-    while (winners.length < count) {
-      const selection = selectWinner(next, secureInt);
-      if (!selection) break;
-      recordWinner(selection.winner);
-    }
+    for (const person of round.people) recordWinner(person);
+    const winner = round.people[0];
     const winningIds = new Set(winners.map((w) => w.personId));
     const remaining = pool.filter((p) => !winningIds.has(p.id));
     const candidates = shuffle(remaining.length || winners.length === 1 ? remaining : pool).slice(0, 80);
-    if (s.settings.nextEffect) next.settings = { ...s.settings, nextEffect: null };
+    if (s.settings.nextEffect) next.settings = { ...next.settings, nextEffect: null };
+    // the dragon is used once, even when its person could no longer win
+    if (dragonId) next.settings = { ...next.settings, dragon: null };
+    if (queue.length !== lotusEntries(s.settings).length) next.settings = { ...next.settings, lotus: queue };
+    if (lotusKey && round.lotusTurn) {
+      // used once and leaves the queue (the next one moves up); a one-person round the dragon took leaves it
+      // first in line for the next draw
+      const lotusWinner = round.lotus && winners.find((w) => w.personId === round.lotus!.id);
+      next.settings = { ...next.settings, lotus: lotusShift({ lotus: queue }, s.mode), lotusDraw: lotusWinner ? { drawId: lotusWinner.drawId, key: lotusKey, mode: s.mode } : null };
+    }
     await save(next);
     const folkPrint = usesFolkPrint(winners.length) ? 'ruoc-rong' : undefined;
     return { drawId: winners[0].drawId, cardColor, folkPrint, winner, winners, candidates, effect, poolSize: pool.length };

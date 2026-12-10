@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import crypto from 'node:crypto';
 import { load, replaceAbsent, resetSettings, save, withLock } from '@/lib/store';
 import type { CommandType } from '@/lib/types';
+import { lotusEntries } from '@/lib/types';
 import { requestUser } from '@/lib/auth';
 import { audit } from '@/lib/db';
 
@@ -35,6 +36,13 @@ export async function POST(req: Request) {
         }
         s.winners = s.winners.filter((x) => x.drawId !== body.drawId);
         if (!s.excluded.includes(w.personId)) s.excluded = [...s.excluded, w.personId];
+        // the lotus winner of a one-person round is absent: that lotus goes back to the front of the queue, so the
+        // re-draw gives the place to its department again
+        const lotusDraw = s.settings.lotusDraw;
+        if (lotusDraw && lotusDraw.drawId === w.drawId && lotusDraw.mode === s.mode) {
+          const queue = lotusEntries(s.settings).filter((e) => !(e.mode === s.mode && e.key === lotusDraw.key));
+          s.settings = { ...s.settings, lotus: [{ key: lotusDraw.key, mode: lotusDraw.mode }, ...queue], lotusDraw: null };
+        }
       }
       break;
     }
@@ -56,6 +64,8 @@ export async function POST(req: Request) {
       if (body.hidden) hidden.add(body.personId);
       else hidden.delete(body.personId);
       s.hidden = [...hidden].sort();
+      // a hidden person cannot win: their dragon goes too
+      if (body.hidden && s.settings.dragon?.personId === body.personId && s.settings.dragon.mode === s.mode) s.settings = { ...s.settings, dragon: null };
       break;
     }
     case 'resetWinners':
