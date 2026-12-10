@@ -21,7 +21,7 @@ export async function GET(req: Request) {
 }
 
 export async function PUT(req: Request) {
-  const body = (await req.json()) as Partial<{ people: Person[]; sourceFile: string; settings: Partial<Settings>; mode: unknown }>;
+  const body = (await req.json()) as Partial<{ people: Person[]; sourceFile: string; clearWinners: boolean; settings: Partial<Settings>; mode: unknown }>;
   // Switching between the test and the real list is its own request.
   if (body.mode !== undefined) {
     if (!isListMode(body.mode)) return NextResponse.json({ error: 'Danh sách không hợp lệ.' }, { status: 400 });
@@ -118,6 +118,12 @@ export async function PUT(req: Request) {
       .map((p, i) => ({ id: String(p.id || `p${i + 1}`), name: p.name.trim().slice(0, 80), englishName: String(p.englishName || '').trim().slice(0, 80), department: String(p.department || '').trim().slice(0, 160) }));
     // Absentees stay out, like winners: a re-upload must never return them to the draw.
     if (typeof body.sourceFile === 'string') s.sourceFile = body.sourceFile;
+    // The admin chose to start the new list without the old list's results.
+    if (body.clearWinners === true) {
+      s.winners = [];
+      s.excluded = [];
+      s.drawCount = 0;
+    }
   }
   if (body.settings) {
     s.settings = { ...s.settings, ...body.settings };
@@ -126,6 +132,7 @@ export async function PUT(req: Request) {
     list: s.mode,
     people: body.people ? body.people.length : undefined,
     sourceFile: body.sourceFile,
+    clearWinners: body.people && body.clearWinners === true ? true : undefined,
     settings: body.settings ? Object.keys(body.settings) : undefined,
   });
   return NextResponse.json(await save(s));

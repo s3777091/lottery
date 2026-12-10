@@ -4,7 +4,7 @@ import CardPreview, { pausePreviews } from './card-preview';
 import FolkPreview from './folk-preview';
 import { departmentChances, rebalanceDepartment } from '@/lib/eligibility';
 import { DesktopIcon, ExitIcon, EyeClosedIcon, EyeOpenIcon, PlayIcon, PlusIcon, ResetIcon, TrashIcon } from '@radix-ui/react-icons';
-import { useCallback, useEffect, useId, useMemo, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { CardPlanEntry, EffectPlanEntry, ListMode, RevealTiming, Settings, Person, State, Tier, TimingCurve, TimingKey, VideoQuality } from '@/lib/types';
 import { TIMING_CURVES, TIMING_CURVE_LABEL, TIMING_MAX, TIMING_MIN, LIST_LABEL, LIST_MODES, EFFECT_LABEL, GROUP_DRAW_EFFECTS, CARD_DRAW_EFFECTS, TIERS, TIER_LABEL, VIDEO_QUALITIES, cardDrawChoice, groupDrawChoice, scriptedEffect, isSingleDrawChoice, isTier, isWinnerCount, usesFolkPrint } from '@/lib/types';
 import { TIMING_STRETCHES } from '@/engine/winner-card';
@@ -146,6 +146,43 @@ export default function AdminPage() {
   );
 }
 
+function downloadBlob(blob: Blob, name: string) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = name;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
+/** A modal question with two answers. Esc or the backdrop counts as onDismiss (onCancel when not given). */
+function ConfirmDialog({ title, confirm, cancel, danger, onConfirm, onCancel, onDismiss, children }: {
+  title: string; confirm: string; cancel: string; danger?: boolean;
+  onConfirm: () => void; onCancel: () => void; onDismiss?: () => void; children: React.ReactNode;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const dialog = ref.current;
+    if (dialog && !dialog.open) dialog.showModal();
+    return () => dialog?.close();
+  }, []);
+  const dismiss = onDismiss ?? onCancel;
+  return (
+    <dialog ref={ref} className="confirm-dialog" aria-labelledby="confirm-dialog-title"
+      onCancel={(e) => { e.preventDefault(); dismiss(); }}
+      onClick={(e) => { if (e.target === e.currentTarget) dismiss(); }}>
+      <h3 id="confirm-dialog-title">{title}</h3>
+      {children}
+      <div className="row">
+        <button className={danger ? 'btn danger' : 'btn gold'} onClick={onConfirm}>{confirm}</button>
+        <button className="btn ghost" onClick={onCancel} autoFocus>{cancel}</button>
+      </div>
+    </dialog>
+  );
+}
+
 /* ---------------- People ---------------- */
 function PeopleTab({ state, onSaved, say }: { state: State; onSaved: (s: State) => void; say: (m: string) => void }) {
   const [table, setTable] = useState<Table | null>(null);
@@ -188,13 +225,46 @@ function PeopleTab({ state, onSaved, say }: { state: State; onSaved: (s: State) 
       });
   }, [table, nameCol, englishNameCol, departmentCol]);
 
-  const save = async () => {
+  // Replacing a list asks first; with winners on it, a second question decides their fate.
+  const [ask, setAsk] = useState<'replace' | 'winners' | null>(null);
+  const listName = LIST_LABEL[state.mode].toLowerCase();
+
+  const save = async (clearWinners = false) => {
+    setAsk(null);
     setBusy(true);
     try {
-      onSaved(await api<State>('/api/state', 'PUT', { people, sourceFile: file }));
+      onSaved(await api<State>('/api/state', 'PUT', { people, sourceFile: file, clearWinners }));
       setTable(null);
+      say(clearWinners ? `Đã thay ${listName} và xoá người trúng cũ.` : `Đã thay ${listName}: ${people.length.toLocaleString('vi-VN')} người.`);
     } catch (e) { say((e as Error).message); }
     setBusy(false);
+  };
+
+  const keepOld = () => {
+    setAsk(null);
+    setTable(null);
+    say(`Tải lên thất bại: ${listName} cũ (${state.people.length.toLocaleString('vi-VN')} người) vẫn được giữ nguyên.`);
+  };
+
+  // Keeping the winners: download them first, so the results survive outside the app too.
+  const backupThenSave = async () => {
+    setAsk(null);
+    setBusy(true);
+    try {
+      const response = await fetch('/api/export?format=xlsx', { cache: 'no-store' });
+      if (!response.ok) throw new Error();
+      downloadBlob(await response.blob(), `backup-nguoi-trung${state.mode === 'test' ? '-thu' : ''}-${new Date().toISOString().slice(0, 10)}.xlsx`);
+    } catch {
+      setBusy(false);
+      say(`Không tải được file sao lưu người trúng — chưa thay ${listName}, danh sách cũ vẫn được giữ.`);
+      return;
+    }
+    await save(false);
+  };
+
+  const onSave = () => {
+    if (!state.people.length) save();
+    else setAsk('replace');
   };
 
   const list = state.people.filter((p) => !q || `${p.name} ${p.englishName} ${p.department}`.toLowerCase().includes(q.toLowerCase()));
@@ -234,11 +304,33 @@ function PeopleTab({ state, onSaved, say }: { state: State; onSaved: (s: State) 
             </tbody>
           </table>
           <div className="row">
-            <button className="btn gold" disabled={busy || !people.length || englishNameCol < 0 || departmentCol < 0 || new Set([nameCol, englishNameCol, departmentCol]).size !== 3 || people.some((p) => !p.englishName)} onClick={save}>Lưu {people.length.toLocaleString('vi-VN')} người từ “{file}”</button>
+            <button className="btn gold" disabled={busy || !people.length || englishNameCol < 0 || departmentCol < 0 || new Set([nameCol, englishNameCol, departmentCol]).size !== 3 || people.some((p) => !p.englishName)} onClick={onSave}>Lưu {people.length.toLocaleString('vi-VN')} người từ “{file}”</button>
             <button className="btn ghost" onClick={() => setTable(null)}>Huỷ</button>
-            {state.winners.length > 0 && <span className="warn">Lưu danh sách mới sẽ giữ kết quả đã quay, nhưng người vắng mặt được đặt lại.</span>}
           </div>
         </div>
+      )}
+
+      {ask === 'replace' && (
+        <ConfirmDialog
+          title={`Xoá ${listName} cũ và tải danh sách mới?`}
+          confirm="Đồng ý" cancel="Không đồng ý"
+          onConfirm={() => (state.winners.length ? setAsk('winners') : save())}
+          onCancel={keepOld}>
+          <p>{LIST_LABEL[state.mode]} hiện có <b>{state.people.length.toLocaleString('vi-VN')} người</b>{state.sourceFile && <> (từ “{state.sourceFile}”)</>}.</p>
+          <p>Danh sách mới: <b>{people.length.toLocaleString('vi-VN')} người</b> từ “{file}”. Danh sách cũ sẽ bị thay hoàn toàn.</p>
+        </ConfirmDialog>
+      )}
+      {ask === 'winners' && (
+        <ConfirmDialog
+          title="Xoá cả người đã trúng?"
+          confirm="Có, xoá người trúng" cancel="Không, giữ lại" danger
+          onConfirm={() => save(true)}
+          onCancel={backupThenSave}
+          onDismiss={keepOld}>
+          <p>{LIST_LABEL[state.mode]} cũ đã có <b>{state.winners.length.toLocaleString('vi-VN')} người trúng</b>.</p>
+          <p><b>Có</b>: xoá hết người trúng, danh sách mới bắt đầu quay lại từ đầu.</p>
+          <p><b>Không</b>: giữ người trúng và tải file sao lưu người trúng (.xlsx) về máy trước khi thay danh sách.</p>
+        </ConfirmDialog>
       )}
 
       <div className="row between">
@@ -289,16 +381,7 @@ function ResultsTab({ state, onChange }: { state: State; onChange: (s: State) =>
         if (!response.ok) throw new Error('Export failed');
         return { format, blob: await response.blob() };
       }));
-      for (const { format, blob } of files) {
-        const url = URL.createObjectURL(blob);
-        const link = document.createElement('a');
-        link.href = url;
-        link.download = `danh-sach-trung-giai${state.mode === 'test' ? '-thu' : ''}.${format}`;
-        document.body.appendChild(link);
-        link.click();
-        link.remove();
-        window.setTimeout(() => URL.revokeObjectURL(url), 60000);
-      }
+      for (const { format, blob } of files) downloadBlob(blob, `danh-sach-trung-giai${state.mode === 'test' ? '-thu' : ''}.${format}`);
     } catch {
       setExportError('Không thể xuất file. Vui lòng thử lại.');
     } finally {
