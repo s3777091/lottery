@@ -140,10 +140,6 @@ export function BackgroundSetting({ settings, onChange, say }: { settings: Setti
           <div className="bg-preview" style={previewVideo ? undefined : { backgroundImage: `url(${current ? backgroundUrl(current) : DEFAULT_BACKGROUND})` }}>
             {previewVideo && <video key={current} ref={previewRef} src={backgroundUrl(current)} autoPlay={!showBusy} muted loop playsInline />}
             <div className="bg-preview-veil" style={{ opacity: dim }} />
-            <div className="bg-preview-title">
-              <b>{settings.title || 'YEAR END PARTY 2026'}</b>
-              <span>{settings.subtitle}</span>
-            </div>
             <span className="bg-preview-spin">QUAY</span>
           </div>
 

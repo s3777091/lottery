@@ -66,9 +66,7 @@ export interface Settings {
   /** Stamp the imperial seal on the group flag once every name is on it (default on). */
   groupSeal?: boolean;
   departmentWeights?: Record<string, number>;
-  title: string;
-  subtitle: string;
-  /** Texts of the two side LEDs of a three-LED wall (one line per line); empty shows the title and the subtitle. */
+  /** Texts of the two side LEDs of a three-LED wall (one line per line); an empty side shows no text. */
   ledLeft?: string;
   ledRight?: string;
   effect: EffectMode;

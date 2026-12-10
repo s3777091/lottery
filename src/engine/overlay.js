@@ -338,11 +338,10 @@ export class Overlay {
     this.timing = timing || null;
   }
 
-  setup(data, plan, title) {
+  setup(data, plan) {
     const groupDraw = plan.winners?.length > 1;
     this.data = data;
     this.plan = plan;
-    this.title = title;
     this.fx.clear();
     this.final = null;
     const k = Math.min(2, Math.max(1, this.scale * this.dpr * 1.2));
@@ -394,7 +393,7 @@ export class Overlay {
     this.fx2.clear();
     this.swap = null;
     this.cinders = null;
-    const win = groupDraw ? null : this.buildWinner(plan, title);
+    const win = groupDraw ? null : this.buildWinner(plan);
     this.winTex = win?.full ?? null;
     this.winLayers = win?.layers ?? null;
     this.namePts = win?.namePts ?? null;
@@ -411,8 +410,8 @@ export class Overlay {
   }
   // The winner card is drawn twice: with only the department, and complete; the name is revealed on it later.
   // A LIVE_REVEALS card plays its reveal on the card itself (the tiger's fire, the water's name layer), so it is built for that.
-  buildWinner(plan, title) {
-    const card = { name: (plan.winner.englishName || '—'), vietnameseName: plan.winner.name, info: plan.winner.department, tier: plan.cardColor, title, live: Boolean(LIVE_REVEALS[plan.cardColor]) };
+  buildWinner(plan) {
+    const card = { name: (plan.winner.englishName || '—'), vietnameseName: plan.winner.name, info: plan.winner.department, tier: plan.cardColor, live: Boolean(LIVE_REVEALS[plan.cardColor]) };
     const ks = Math.min(2, Math.max(1, this.scale * this.dpr));
     const full = winnerCard(card, ks);
     const layers = { blank: winnerCard({ ...card, name: '', vietnameseName: '' }, ks), full };
@@ -430,7 +429,7 @@ export class Overlay {
     const t = this.time();
     if (this.swap || !this.video || !this.final || !this.winLayers || t < this.final.t0 || plan.winners?.length !== 1) return false;
     // built before the fire starts, so the animation never waits on it
-    const next = this.buildWinner(plan, this.title);
+    const next = this.buildWinner(plan);
     const g = this.finalGeom(t);
     // the area that burns: the card and its glow, kept at the card's size when the fire caught
     const pad = 120, lw = g.w * g.sc + pad * 2, lh = g.h * g.sc + pad * 2;

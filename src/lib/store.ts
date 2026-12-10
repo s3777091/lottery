@@ -24,8 +24,6 @@ const DIR = path.join(process.cwd(), 'data');
 const FILE = path.join(DIR, 'state.json');
 
 const defaultSettings = (): Settings => ({
-  title: 'YEAR END PARTY 2026',
-  subtitle: 'Tất niên · Đón Xuân Đinh Mùi 2027',
   effect: 'alternate',
   videoQuality: '2k',
 });
@@ -42,7 +40,7 @@ function legacyDepartment(record: { id?: string; personId?: string }): string {
   const prefix = (record.id || record.personId || '') + ' · ';
   return info.startsWith(prefix) ? info.slice(prefix.length) : info;
 }
-const LEGACY_SETTINGS_KEYS = ['removeWinners', 'departmentLimits', 'winningDepartments', 'winnersPerDraw', 'hideWinnerName'];
+const LEGACY_SETTINGS_KEYS = ['removeWinners', 'departmentLimits', 'winningDepartments', 'winnersPerDraw', 'hideWinnerName', 'title', 'subtitle'];
 const LEGACY_WINNER_KEYS = ['prizeId', 'prizeName'];
 const omit = <T extends object>(o: T, keys: string[]): T => {
   const copy = { ...o } as Record<string, unknown>;

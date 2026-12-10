@@ -403,20 +403,12 @@ function ShowTab({ state, onChange, say }: { state: State; onChange: (s: State) 
         <ScreenSetting />
         <form className="show-title-settings" aria-labelledby="show-content-title" onSubmit={(e) => {
           e.preventDefault();
-          void saveSettings({ title: settings.title, subtitle: settings.subtitle, ledLeft: settings.ledLeft ?? '', ledRight: settings.ledRight ?? '' }, 'Đã lưu tiêu đề màn chiếu.');
+          void saveSettings({ ledLeft: settings.ledLeft ?? '', ledRight: settings.ledRight ?? '' }, 'Đã lưu chữ LED hai bên.');
         }}>
           <fieldset disabled={saving}>
             <div className="show-content-header">
-              <h2 id="show-content-title">Tiêu đề màn chiếu</h2>
-              <button type="submit" className="btn small" aria-label="Lưu tiêu đề màn chiếu"><SaveIcon /> Lưu nội dung</button>
-            </div>
-            <div className="show-content-fields">
-              <label htmlFor="show-title">Tiêu đề
-                <input id="show-title" value={settings.title} onChange={(e) => setSettings({ ...settings, title: e.target.value })} />
-              </label>
-              <label htmlFor="show-subtitle">Dòng phụ
-                <input id="show-subtitle" value={settings.subtitle} onChange={(e) => setSettings({ ...settings, subtitle: e.target.value })} />
-              </label>
+              <h2 id="show-content-title">Chữ LED hai bên</h2>
+              <button type="submit" className="btn small" aria-label="Lưu chữ LED hai bên"><SaveIcon /> Lưu nội dung</button>
             </div>
             <div className="show-led-fields">
               {(['ledLeft', 'ledRight'] as const).map((key) => {
@@ -435,10 +427,10 @@ function ShowTab({ state, onChange, say }: { state: State; onChange: (s: State) 
                 </div>;
               })}
             </div>
-            <p className="muted" id="show-led-hint">Ô nào để trống sẽ dùng tiêu đề và dòng phụ cho LED bên đó.</p>
+            <p className="muted" id="show-led-hint">Ô nào để trống thì LED bên đó không hiện chữ.</p>
           </fieldset>
         </form>
-        <BackgroundSetting settings={{ ...state.settings, title: settings.title, subtitle: settings.subtitle }} onChange={onChange} say={say} />
+        <BackgroundSetting settings={state.settings} onChange={onChange} say={say} />
         <DrawPlanEditor state={state} settings={settings} setSettings={setSettings} saving={saving}
           onSave={() => saveSettings({
             effectPlan: settings.effectPlan ?? [],

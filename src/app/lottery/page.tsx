@@ -28,7 +28,7 @@ type EffectData = { id: EffectId; video: string; vortex: number; moon: number; d
 type Playback = { clipAbort: AbortController; video?: HTMLVideoElement; finishClip?: () => void; hasPrint?: boolean };
 type OverlayApi = {
   resize(w: number, h: number, renderWidth?: number): void;
-  setup(d: EffectData, p: DrawPlan, title: string): void;
+  setup(d: EffectData, p: DrawPlan): void;
   setTiming(timing: RevealTiming | undefined): void;
   start(video: HTMLVideoElement, onReveal: (needsWinnerList: boolean) => void, onClipEnd: () => void): void;
   skipTo(time: number): void;
@@ -356,7 +356,7 @@ export default function LotteryPage() {
       flushSync(() => { setActive(p.effect); setPlayingSrc(src); });
       traceMark(`ready:${video.readyState}`);
       engine.setTiming(show?.settings.revealTiming);
-      engine.setup(data, p, show?.settings.title || '');
+      engine.setup(data, p);
       traceMark('setup');
       video.currentTime = 0;
       video.muted = muted;
@@ -553,10 +553,9 @@ export default function LotteryPage() {
 
   const groupDraw = Boolean(plan && plan.winners.length > 1);
   const showWinnerList = groupDraw || effectFailed;
-  const sideText = [show?.settings.title ?? 'YEAR END PARTY 2026', show?.settings.subtitle ?? ''].join('\n');
   return (
     <>
-    <LedSides left={show?.settings.ledLeft || sideText} right={show?.settings.ledRight || sideText} />
+    <LedSides left={show?.settings.ledLeft ?? ''} right={show?.settings.ledRight ?? ''} />
     <div className={`show phase-${phase}${revealed ? ' revealed' : ''}`}>
       {show?.mode === 'test' && show.settings.showModeBadge !== false && <div className="mode-badge">CHẾ ĐỘ THỬ</div>}
       <div className="stage" ref={stageRef} onDoubleClick={(event) => {
@@ -602,10 +601,6 @@ export default function LotteryPage() {
           : { backgroundImage: `url(${background ? backgroundUrl(background) : DEFAULT_BACKGROUND})` }}>
           {backgroundVideo && <video key={backgroundVideo} ref={backdropRef} className="idle-backdrop" src={backgroundVideo} autoPlay muted loop playsInline />}
           <div className="idle-veil" style={{ opacity: show?.settings.idleDim ?? 0 }} />
-          <div className="idle-title">
-            <h1>{show?.settings.title ?? 'YEAR END PARTY 2026'}</h1>
-            <p>{show?.settings.subtitle ?? 'Tất niên · Đón Xuân Đinh Mùi 2027'}</p>
-          </div>
           <div className="dock">
             <button className="spin" disabled={!show?.eligible || phase !== 'idle'} onClick={() => spin()}>
               <span>{phase === 'loading' ? 'Đang tải…' : 'QUAY'}</span>

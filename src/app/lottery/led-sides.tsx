@@ -2,7 +2,7 @@
 
 // The two side LEDs of a three-LED wall (lib/screen.ts, Wall), driven by this machine together with the centre one:
 // the show sits on the centre LED (applyScreen) and these panels fill the narrow LEDs at its sides with the texts set
-// in Admin (Tiêu đề màn chiếu), or the title and the subtitle when a side has none. A panel is laid out at the side
+// in Admin (Chữ LED hai bên); a side left empty shows no text. A panel is laid out at the side
 // LED's own shape and squeezed like the show, so on a stretched signal the letters still come out right.
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { fitScreen, type ScreenFit } from '@/lib/screen';
