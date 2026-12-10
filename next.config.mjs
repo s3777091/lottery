@@ -10,7 +10,9 @@ function appVersion() {
     if (text && !text.includes('$Format')) return text;
   } catch { /* no file */ }
   try {
-    return execSync('git log -1 --format=%H|%cI|%s', { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    // safe.directory: on the VM the checkout belongs to root while `next start` runs as the service user, and git
+    // refuses a repository owned by someone else ("dubious ownership"); reading the last commit is harmless
+    return execSync('git -c safe.directory=* log -1 --format=%H|%cI|%s', { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
   } catch {
     return '';
   }
