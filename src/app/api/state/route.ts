@@ -3,7 +3,7 @@ import { load, save, setMode, showState, stateTag, withLock } from '@/lib/store'
 import type { CardPlanEntry, Person, RevealTiming, Settings, State, TimingKey } from '@/lib/types';
 import { EFFECT_LABEL, TIMING_KEYS, TIMING_MAX, TIMING_MIN, isBackgroundName, isTimingCurve, isFolkPrint, isListMode, isSingleDrawChoice, isTier, isVideoQuality, isWinnerCount } from '@/lib/types';
 import { departmentKey } from '@/lib/eligibility';
-import { requestUser } from '@/lib/auth';
+import { localMode, requestUser } from '@/lib/auth';
 import { audit } from '@/lib/db';
 
 const MAX_PEOPLE = 20000;
@@ -26,6 +26,7 @@ export async function PUT(req: Request) {
   if (body.mode !== undefined) {
     if (!isListMode(body.mode)) return NextResponse.json({ error: 'Danh sách không hợp lệ.' }, { status: 400 });
     const mode = body.mode;
+    if (mode === 'real' && localMode()) return NextResponse.json({ error: 'Bản local chỉ có danh sách thử.' }, { status: 403 });
     const next = await withLock(() => setMode(mode));
     await audit(requestUser(req), `mode:${mode}`);
     return NextResponse.json(next);

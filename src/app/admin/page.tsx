@@ -2,8 +2,8 @@
 
 import CardPreview, { pausePreviews } from './card-preview';
 import FolkPreview from './folk-preview';
-import { departmentChances, rebalanceDepartment } from '@/lib/eligibility';
-import { DesktopIcon, ExitIcon, EyeClosedIcon, EyeOpenIcon, PlayIcon, PlusIcon, ResetIcon, TrashIcon } from '@radix-ui/react-icons';
+import { departmentChances, departmentRange, rebalanceDepartment } from '@/lib/eligibility';
+import { ArrowDownIcon, ArrowUpIcon, DesktopIcon, DownloadIcon, ExitIcon, EyeClosedIcon, EyeOpenIcon, PlayIcon, PlusIcon, ResetIcon, TrashIcon } from '@radix-ui/react-icons';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { CardPlanEntry, EffectPlanEntry, ListMode, RevealTiming, Settings, Person, State, Tier, TimingCurve, TimingKey, VideoQuality } from '@/lib/types';
 import { TIMING_CURVES, TIMING_CURVE_LABEL, TIMING_MAX, TIMING_MIN, LIST_LABEL, LIST_MODES, EFFECT_LABEL, GROUP_DRAW_EFFECTS, CARD_DRAW_EFFECTS, TIERS, TIER_LABEL, VIDEO_QUALITIES, cardDrawChoice, groupDrawChoice, scriptedEffect, isSingleDrawChoice, isTier, isWinnerCount, usesFolkPrint } from '@/lib/types';
@@ -14,11 +14,12 @@ import { brandUrl } from '@/lib/brand';
 import { clearPackage, clipFiles, downloadPackage, packageStatus, type PackageStatus } from '@/lib/clips';
 import { ScreenSetting } from './screen-setting';
 import { BackgroundSetting } from './background-setting';
+import { LocalSetting } from './local-setting';
 import { useShowBusy } from '@/lib/show-busy';
 import { machineQuality, setMachineQuality } from '@/lib/quality';
 import { guessNameColumn, guessEnglishNameColumn, guessDepartmentColumn, parseFile, type Table } from '@/lib/parse';
 
-type Tab = 'people' | 'prizes' | 'results' | 'odds' | 'show';
+type Tab = 'people' | 'prizes' | 'results' | 'odds' | 'show' | 'local';
 
 async function api<T>(url: string, method = 'GET', body?: unknown): Promise<T> {
   // GETs revalidate via ETag (304 when unchanged); writes always go to the server.
@@ -32,7 +33,13 @@ async function api<T>(url: string, method = 'GET', body?: unknown): Promise<T> {
 
 function SignedInUser() {
   const [email, setEmail] = useState('');
-  useEffect(() => { fetch('/api/auth/me', { cache: 'no-store' }).then((r) => r.json()).then((d) => setEmail(d.user?.email || '')).catch(() => {}); }, []);
+  const [local, setLocal] = useState(false);
+  useEffect(() => {
+    fetch('/api/auth/me', { cache: 'no-store' }).then((r) => r.json())
+      .then((d) => { setLocal(d.local === true); setEmail(d.user?.email || ''); }).catch(() => {});
+  }, []);
+  // local mode (LOTTERY_LOCAL=1): no account, nothing to sign out of
+  if (local) return <span className="toolbar-email" title="Chế độ local: không đăng nhập, dữ liệu lưu trên máy này">Máy local · không đăng nhập</span>;
   async function logout() {
     await fetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
     window.location.href = '/login';
@@ -71,9 +78,11 @@ Màn chiếu sẽ quay theo danh sách này từ lượt tiếp theo.`)) return;
   }
   return (
     <div className="list-tools">
-      <div className={`seg seg-${state.mode}`} role="radiogroup" aria-label="Chọn danh sách">
+      {/* local mode has the test list only */}
+      <div className={`seg seg-${state.mode}${state.localOnly ? ' seg-single' : ''}`} role="radiogroup" aria-label="Chọn danh sách"
+        title={state.localOnly ? 'Bản local chỉ có danh sách thử' : undefined}>
         <span className="seg-thumb" aria-hidden="true" />
-        {LIST_MODES.map((mode) => (
+        {LIST_MODES.filter((mode) => !state.localOnly || mode === 'test').map((mode) => (
           <button key={mode} role="radio" aria-checked={state.mode === mode} className={state.mode === mode ? 'on' : ''} disabled={busy}
             title={`${LIST_LABEL[mode]}: ${state.lists[mode].people.toLocaleString('vi-VN')} người · ${state.lists[mode].winners} đã trúng`}
             onClick={() => pick(mode)}>
@@ -132,7 +141,7 @@ export default function AdminPage() {
         </div>
       </header>
       <nav className="admin-tabs">
-        {([['people', 'Danh sách người chơi'], ['prizes', 'Nội dung thẻ'], ['results', 'Kết quả'], ['odds', 'Tỷ lệ'], ['show', 'Màn chiếu & cài đặt']] as [Tab, string][]).map(([k, l]) => (
+        {([['people', 'Danh sách người chơi'], ['prizes', 'Nội dung thẻ'], ['results', 'Kết quả'], ['odds', 'Tỷ lệ'], ['show', 'Màn chiếu & cài đặt'], ['local', 'Cài đặt local']] as [Tab, string][]).map(([k, l]) => (
           <button key={k} className={tab === k ? 'active' : ''} onClick={() => setTab(k)}>{l}</button>
         ))}
       </nav>
@@ -141,6 +150,7 @@ export default function AdminPage() {
       {tab === 'results' && <ResultsTab state={state} onChange={setState} />}
       {tab === 'odds' && <OddsTab state={state} onChange={setState} say={say} />}
       {tab === 'show' && <ShowTab state={state} onChange={setState} say={say} />}
+      {tab === 'local' && <LocalSetting />}
       {msg && <div className="toast">{msg}</div>}
     </main>
   );
@@ -191,6 +201,19 @@ function PeopleTab({ state, onSaved, say }: { state: State; onSaved: (s: State) 
   const [englishNameCol, setEnglishNameCol] = useState(-1);
   const [departmentCol, setDepartmentCol] = useState(-1);
   const [q, setQ] = useState('');
+  // The list's download button stays out of sight until Ctrl + Y (again to put it away); it is gone after a reload.
+  const [download, setDownload] = useState(false);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!e.ctrlKey || e.altKey || e.shiftKey || e.metaKey || e.code !== 'KeyY' || e.repeat) return;
+      // in a text field Ctrl + Y is still its redo
+      const t = e.target;
+      if (!(t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || (t instanceof HTMLElement && t.isContentEditable))) e.preventDefault();
+      setDownload((on) => !on);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
   const [busy, setBusy] = useState(false);
 
   const onFile = async (f: File | undefined) => {
@@ -346,7 +369,13 @@ function PeopleTab({ state, onSaved, say }: { state: State; onSaved: (s: State) 
 
       <div className="row between">
         <h2>{LIST_LABEL[state.mode]} <small className="muted">{state.people.length.toLocaleString('vi-VN')} người{hiddenIds.size > 0 && ` · ${hiddenIds.size.toLocaleString('vi-VN')} đang ẩn khỏi vòng quay`}</small></h2>
-        <input className="search" placeholder="Tìm tên…" value={q} onChange={(e) => setQ(e.target.value)} />
+        <div className="row people-tools">
+          {download && <a className="btn gold small" href="/api/export?what=people&format=xlsx" download
+            title="Tải toàn bộ danh sách (.xlsx) · Ctrl + Y để ẩn nút">
+            <DownloadIcon aria-hidden="true" /> Tải danh sách
+          </a>}
+          <input className="search" placeholder="Tìm tên…" value={q} onChange={(e) => setQ(e.target.value)} />
+        </div>
       </div>
       {state.people.length === 0 ? (
         <p className="empty">Chưa có người tham gia. Hãy tải file XLSX/CSV ở trên.</p>
@@ -434,21 +463,46 @@ function ResultsTab({ state, onChange }: { state: State; onChange: (s: State) =>
 /* ---------------- Department odds ---------------- */
 function OddsTab({ state, onChange, say }: { state: State; onChange: (s: State) => void; say: (m: string) => void }) {
   const [settings, setSettings] = useState(state.settings);
+  // hidden nudge arrows: Ctrl+Y shows/hides them
+  const [nudge, setNudge] = useState(false);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey && e.key.toLowerCase() === 'y') { e.preventDefault(); setNudge((on) => !on); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
   const chances = departmentChances({ ...state, settings });
-  const save = async (departmentWeights: State['settings']['departmentWeights']) => {
+  const editable = chances.filter((x) => x.eligible > 0).length > 1;
+  const [nudging, setNudging] = useState(false);
+  const save = async (departmentWeights: State['settings']['departmentWeights'], saved = (_next: State) => 'Đã lưu tỷ lệ.') => {
     try {
       const next = await api<State>('/api/state', 'PUT', { settings: { departmentWeights } });
       setSettings(next.settings);
       onChange(next);
-      say('Đã lưu tỷ lệ.');
-    } catch (e) { say((e as Error).message); }
+      say(saved(next));
+    } catch (e) { setSettings(state.settings); say((e as Error).message); }
+  };
+  const pct = (value: number) => value.toFixed(2).replace('.', ',') + '%';
+  // An arrow moves the team by 1 percentage point (up to its reachable limit), the other teams keep their
+  // proportions, and the result is saved at once. The message shows the odds the server now draws with.
+  const nudgeBy = async (g: (typeof chances)[number], delta: number) => {
+    if (nudging) return;
+    setNudging(true);
+    const departmentWeights = rebalanceDepartment(chances, g.key, g.percent + delta);
+    setSettings({ ...settings, departmentWeights });
+    await save(departmentWeights, (next) => {
+      const after = departmentChances(next).find((x) => x.key === g.key);
+      return `${g.name}: ${pct(g.percent)} → ${pct(after?.percent ?? 0)} · đã lưu`;
+    });
+    setNudging(false);
   };
   return (
     <section className="panel">
       <div>
         <h2>Tỷ lệ trúng theo đội/phòng ban</h2>
         <p className="muted small">Bảng hiển thị tỷ lệ cho lần chọn kế tiếp. Nếu một lượt có nhiều người trúng, hệ thống tính lại tỷ lệ sau mỗi người được chọn.</p>
-        <table className="grid"><thead><tr><th>Đội/phòng ban</th><th>Đã trúng</th><th>Còn hợp lệ</th><th>Tỷ lệ trúng</th><th>Trạng thái</th></tr></thead>
+        <table className="grid"><thead><tr><th>Đội/phòng ban</th><th>Đã trúng</th><th>Còn hợp lệ</th><th>Tỷ lệ trúng</th><th>Trạng thái</th><th className="odds-nudge-col" aria-label={nudge ? 'Tăng/giảm tỷ lệ' : undefined} /></tr></thead>
           <tbody>{chances.map((g) => <tr key={g.name}><td>{g.name}</td>
             <td>{g.wonCount}</td><td>{g.eligible}</td>
             <td><div className="department-percent"><input type="text" inputMode="decimal" aria-label={g.name + ' (%)'} key={`${g.key}:${g.percent}`} defaultValue={g.percent.toFixed(2).replace('.', ',')} disabled={!g.eligible || chances.filter((x) => x.eligible > 0).length === 1} onBlur={(e) => {
@@ -461,7 +515,20 @@ function OddsTab({ state, onChange, say }: { state: State; onChange: (s: State) 
                 setSettings({ ...settings, departmentWeights: rebalanceDepartment(chances, g.key, value) });
               } else e.target.value = displayed;
             }} onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }} /><span>%</span></div></td>
-            <td className={!g.eligible ? 'warn' : 'muted'}>{g.eligible ? (g.wonCount > 0 ? `Đang tham gia · đã trúng ${g.wonCount} người` : 'Đang tham gia') : 'Không còn người hợp lệ'}</td></tr>)}</tbody>
+            <td className={!g.eligible ? 'warn' : 'muted'}>{g.eligible ? (g.wonCount > 0 ? `Đang tham gia · đã trúng ${g.wonCount} người` : 'Đang tham gia') : 'Không còn người hợp lệ'}</td>
+            {/* the arrows' column is always there, only its content shows: Ctrl+Y never resizes the table */}
+            {(() => {
+              if (!nudge) return <td className="odds-nudge-col" aria-hidden="true" />;
+              const live = g.eligible > 0 && editable;
+              const range = live ? departmentRange(chances, g.key) : { min: g.percent, max: g.percent };
+              const atMax = g.percent >= range.max - 1e-9, atMin = g.percent <= range.min + 1e-9;
+              return <td className="odds-nudge-col"><div className="odds-nudge">
+                <button className="icon-btn small" disabled={!live || atMax || nudging} onClick={() => nudgeBy(g, 1)}
+                  aria-label={`Tăng tỷ lệ ${g.name}`} title={atMax ? `Tối đa ${pct(range.max)}` : 'Tăng 1% và lưu ngay'}><ArrowUpIcon aria-hidden="true" /></button>
+                <button className="icon-btn small" disabled={!live || atMin || nudging} onClick={() => nudgeBy(g, -1)}
+                  aria-label={`Giảm tỷ lệ ${g.name}`} title={atMin ? `Tối thiểu ${pct(range.min)}` : 'Giảm 1% và lưu ngay'}><ArrowDownIcon aria-hidden="true" /></button>
+              </div></td>;
+            })()}</tr>)}</tbody>
         </table>
         <div className="row">
           <button className="btn gold" onClick={() => save(settings.departmentWeights || {})}>Lưu tỷ lệ</button>
@@ -502,7 +569,7 @@ function ShowTab({ state, onChange, say }: { state: State; onChange: (s: State) 
       <div>
         <h2>Cài đặt</h2>
         <EffectPackage fallback={state.settings.videoQuality || '2k'} />
-        <ScreenSetting />
+        <ScreenSetting background={state.settings.idleBackground || ''} />
         <form className="show-title-settings" aria-labelledby="show-content-title" onSubmit={(e) => {
           e.preventDefault();
           void saveSettings({ ledLeft: settings.ledLeft ?? '', ledRight: settings.ledRight ?? '' }, 'Đã lưu chữ LED hai bên.');

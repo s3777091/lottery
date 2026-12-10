@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
-import { requestUser } from '@/lib/auth';
+import { localMode, requestUser } from '@/lib/auth';
 
 export async function GET(req: Request) {
-  return NextResponse.json({ user: requestUser(req) }, { headers: { 'Cache-Control': 'private, no-store' } });
+  return NextResponse.json({ user: requestUser(req), local: localMode() }, { headers: { 'Cache-Control': 'private, no-store' } });
 }

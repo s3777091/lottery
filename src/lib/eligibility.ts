@@ -42,24 +42,96 @@ function allocate(weights: number[], total = DRAW_TICKETS): number[] {
   return result;
 }
 
-export function rebalanceDepartment(chances: ReturnType<typeof departmentChances>, key: string, percent: number): Record<string, number> {
+type Chances = ReturnType<typeof departmentChances>;
+
+/**
+ * Current odds before rounding to tickets. Working back from the ticket-rounded percent would multiply its
+ * rounding by 1/factor (x666 for a team with three wins), so the inverse below starts from the exact weights.
+ */
+function exactPercents(chances: Chances): Map<string, number> {
+  const total = chances.reduce((sum, g) => sum + g.weight, 0);
+  return new Map(chances.map((g) => [g.key, total > 0 ? g.weight / total * 100 : g.percent]));
+}
+
+/** The odds wanted after setting one team to `percent`: the other teams keep their proportions to each other. */
+function targetPercents(chances: Chances, key: string, percent: number): Map<string, number> {
+  const exact = exactPercents(chances);
+  const others = chances.filter((g) => g.eligible > 0 && g.key !== key);
+  const sum = others.reduce((total, g) => total + exact.get(g.key)!, 0);
+  const out = new Map(chances.map((g) => [g.key, 0]));
+  out.set(key, percent);
+  for (const g of others) out.set(g.key, (100 - percent) * (sum > 0 ? exact.get(g.key)! / sum : 1 / others.length));
+  return out;
+}
+
+// Float noise allowed when the wanted odds sit exactly on a limit (percent units; 10^-9 is 10 tickets).
+const LIMIT_NOISE = 1e-9;
+
+/**
+ * Base weights for which departmentChances gives exactly `percents`, or null when the model cannot give them:
+ * every never-winning team also receives the weight removed from teams that have won, so none of them can go
+ * below that removed weight. Inverse of departmentChances, so the penalty for past wins is never applied twice.
+ */
+function baseWeightsFor(chances: Chances, percents: Map<string, number>, tolerance = LIMIT_NOISE): Record<string, number> | null {
+  const result: Record<string, number> = Object.fromEntries(chances.map((g) => [g.key, 0]));
+  const active = chances.filter((g) => g.eligible > 0);
+  let removed = 0;
+  for (const g of active) {
+    if (g.wonCount === 0) continue;
+    const factor = departmentWeightFactor(g.wonCount);
+    result[g.key] = percents.get(g.key)! / factor;
+    removed += result[g.key] * (1 - factor);
+  }
+  for (const g of active) {
+    if (g.wonCount > 0) continue;
+    const weight = percents.get(g.key)! - removed;
+    if (weight < -tolerance) return null;
+    result[g.key] = Math.max(0, weight);
+  }
+  const total = Object.values(result).reduce((sum, value) => sum + value, 0);
+  if (!(total > 0)) return null;
+  for (const k of Object.keys(result)) result[k] = result[k] / total * 100;
+  return result;
+}
+
+// Strict, so a limit found by bisection needs no rounding when it is used.
+const reachable = (chances: Chances, key: string, percent: number) => baseWeightsFor(chances, targetPercents(chances, key, percent), 0) !== null;
+
+/**
+ * The lowest and highest odds one team can be given while the others keep their proportions.
+ * A never-winning team cannot fall below the weight teams that have won give up; a team that has won cannot rise
+ * so far that a never-winning team would need less than that. Both limits move monotonically, so bisection is exact.
+ */
+export function departmentRange(chances: Chances, key: string): { min: number; max: number } {
+  const team = chances.find((g) => g.key === key);
+  const active = chances.filter((g) => g.eligible > 0);
+  if (!team || !team.eligible) return { min: team?.percent ?? 0, max: team?.percent ?? 0 };
+  if (active.length === 1) return { min: 100, max: 100 };
+  const current = exactPercents(chances).get(key)!;
+  const edge =(out: number, inside: number) => {
+    // `out` cannot be reached, `inside` can: close in on the boundary to double precision.
+    for (let i = 0; i < 200 && Math.abs(out - inside) > 1e-13; i++) {
+      const mid = (out + inside) / 2;
+      if (reachable(chances, key, mid)) inside = mid; else out = mid;
+    }
+    return inside;
+  };
+  return {
+    min: reachable(chances, key, 0) ? 0 : edge(0, current),
+    max: reachable(chances, key, 100) ? 100 : edge(100, current),
+  };
+}
+
+export function rebalanceDepartment(chances: Chances, key: string, percent: number): Record<string, number> {
   const active = chances.filter((g) => g.eligible > 0);
   if (!active.some((g) => g.key === key)) return Object.fromEntries(chances.map((g) => [g.key, g.percent]));
-  const target = active.length === 1 ? DRAW_TICKETS : Math.round(Math.max(0, Math.min(100, percent)) / 100 * DRAW_TICKETS);
-  const others = active.filter((g) => g.key !== key);
-  const weights = others.some((g) => g.percent > 0) ? others.map((g) => g.percent) : others.map(() => 1);
-  const shares = allocate(weights, DRAW_TICKETS - target);
-  const result = Object.fromEntries(chances.map((g) => [g.key, 0]));
-  result[key] = target / DRAW_TICKETS * 100;
-  others.forEach((g, i) => { result[g.key] = shares[i] / DRAW_TICKETS * 100; });
-  // Recover base weights so editing odds does not apply cumulative penalties twice.
-  for (const g of chances) result[g.key] /= departmentWeightFactor(g.wonCount);
-  const unwon = active.filter((g) => g.wonCount === 0);
-  const removed = active.filter((g) => g.wonCount > 0).reduce((sum, g) => sum + result[g.key] * (1 - departmentWeightFactor(g.wonCount)), 0);
-  for (const g of unwon) result[g.key] = Math.max(0, result[g.key] - removed);
-  const baseTotal = Object.values(result).reduce((sum, value) => sum + value, 0);
-  if (baseTotal > 0) for (const key of Object.keys(result)) result[key] = result[key] / baseTotal * 100;
-  return result;
+  const { min, max } = departmentRange(chances, key);
+  const target = Math.max(min, Math.min(max, Number.isFinite(percent) ? percent : 0));
+  // At the clamped target the weights exist (a team at its limit gets base weight 0).
+  // Should never be needed; if it were, keep today's odds rather than save percents as base weights.
+  return baseWeightsFor(chances, targetPercents(chances, key, target))
+    ?? baseWeightsFor(chances, exactPercents(chances), Infinity)
+    ?? Object.fromEntries(chances.map((g) => [g.key, g.weight]));
 }
 
 export function departmentChances(s: DrawPool) {

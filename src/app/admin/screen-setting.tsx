@@ -12,10 +12,12 @@
 // processor that stretches the signal over a wall of another shape: for that the wall's real size goes in by hand.
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { DimensionsIcon, ExclamationTriangleIcon, ResetIcon } from '@radix-ui/react-icons';
-import { MEASURE_KEY, SCREEN_KEY, WALL_KEY, lastReport, recommend, saveReport, screenAspect, setOverlayWidth, setScreenAspect, setWall, storedWall, type ScreenFit, type ScreenReport, type Wall } from '@/lib/screen';
+import { CopyIcon, DimensionsIcon, ExclamationTriangleIcon, ResetIcon } from '@radix-ui/react-icons';
+import { MEASURE_KEY, SCREEN_KEY, WALL_KEY, fitFor, lastReport, recommend, saveReport, screenAspect, setOverlayWidth, setScreenAspect, setWall, storedWall, type ScreenFit, type ScreenReport, type Wall } from '@/lib/screen';
 import { QUALITY_KEY, setMachineQuality } from '@/lib/quality';
-import { packageStatus } from '@/lib/clips';
+import { DEFAULT_BACKGROUND, packageStatus } from '@/lib/clips';
+import { backgroundUrl, isVideoBackground } from '@/lib/types';
+import { designAdvice, exactResolution, hzText, type Advice, type Media } from '@/lib/display-advice';
 import { BallRun, type Measure } from '../lottery/screen-check';
 
 type ScreenLike = { width: number; height: number; devicePixelRatio?: number; isInternal?: boolean; isPrimary?: boolean; label?: string };
@@ -90,6 +92,104 @@ function WallPanel({ wall, onSave }: { wall: Wall | null; onSave: (w: Wall | nul
   );
 }
 
+// The effect clips' frame rates (tools/: the scenes are made at 30 fps, their calm tails and idle loops at 60).
+const CLIP_FPS = [30, 60];
+const STANDARD_FPS = [24000 / 1001, 24, 25, 30000 / 1001, 30, 48, 50, 60000 / 1001, 60];
+
+// A video's frame rate from the frames the browser presents: the shortest step in media time between two presented
+// frames is one frame (a frame the page skipped only makes a longer step). null when it cannot be seen.
+function videoFps(v: HTMLVideoElement): Promise<number | null> {
+  type Meta = { mediaTime: number };
+  const rvfc = (v as unknown as { requestVideoFrameCallback?: (cb: (now: number, m: Meta) => void) => number }).requestVideoFrameCallback;
+  if (!rvfc) return Promise.resolve(null);
+  return new Promise((done) => {
+    const steps: number[] = [];
+    let prev = -1, over = false;
+    const finish = () => {
+      if (over) return;
+      over = true; window.clearTimeout(timer);
+      const s = steps.filter((d) => d > 0.004).sort((a, b) => a - b);
+      if (s.length < 6) { done(null); return; }
+      const one = s.filter((d) => d < s[0] * 1.2), d = one[one.length >> 1];
+      const fps = 1 / d, near = STANDARD_FPS.reduce((a, b) => Math.abs(b - fps) < Math.abs(a - fps) ? b : a);
+      done(Math.abs(near - fps) / near < 0.003 ? near : Math.round(fps * 1000) / 1000);
+    };
+    const timer = window.setTimeout(finish, 4000);
+    const step = (_: number, m: Meta) => {
+      if (prev >= 0 && m.mediaTime > prev) steps.push(m.mediaTime - prev);
+      prev = m.mediaTime;
+      if (steps.length >= 30) finish(); else rvfc.call(v, step);
+    };
+    rvfc.call(v, step);
+    v.play().catch(finish);
+  });
+}
+
+/** The spin screen's background as it really is: its pixels and, for a video, its frame rate. */
+async function probeBackground(name: string): Promise<Media | null> {
+  const url = name ? backgroundUrl(name) : DEFAULT_BACKGROUND, isDefault = !name;
+  if (name && isVideoBackground(name)) {
+    const v = document.createElement('video');
+    v.muted = true; v.playsInline = true; v.preload = 'auto';
+    // in the page (a 2 px speck) so the browser presents its frames
+    Object.assign(v.style, { position: 'fixed', left: '0', top: '0', width: '2px', height: '2px', opacity: '0.01', pointerEvents: 'none' });
+    document.body.appendChild(v);
+    try {
+      await new Promise<void>((ok, no) => {
+        v.onloadedmetadata = () => ok(); v.onerror = () => no(new Error('video'));
+        window.setTimeout(() => no(new Error('timeout')), 15000);
+        v.src = url;
+      });
+      const fps = await videoFps(v);
+      return { kind: 'video', width: v.videoWidth, height: v.videoHeight, fps, isDefault };
+    } catch {
+      return null;
+    } finally {
+      v.pause(); v.removeAttribute('src'); v.load(); v.remove();
+    }
+  }
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    return { kind: 'image', width: img.naturalWidth, height: img.naturalHeight, fps: null, isDefault };
+  } catch {
+    return null;
+  }
+}
+
+/** The signal the projector gets, in exact device pixels. */
+function signalOf(r: ScreenReport) {
+  if (r.px) return r.px;
+  return exactResolution(r.screen.width * r.screen.dpr, r.screen.height * r.screen.dpr);
+}
+
+function AdviceList({ advice }: { advice: Advice[] }) {
+  const [copied, setCopied] = useState(false);
+  const text = advice.map((a) => `- ${a.title}${a.size ? `: ${a.size}` : ''}. ${a.text}`).join('\n');
+  return (
+    <div className="screen-advice" aria-labelledby="screen-advice-title">
+      <div className="screen-advice-header">
+        <h4 id="screen-advice-title">Đề xuất thiết kế cho màn chiếu này</h4>
+        <button type="button" className="btn ghost small" onClick={() => {
+          void navigator.clipboard?.writeText(`Thông số màn chiếu\n${text}`).then(() => { setCopied(true); window.setTimeout(() => setCopied(false), 1800); });
+        }}><CopyIcon aria-hidden="true" /> {copied ? 'Đã chép' : 'Chép thông số'}</button>
+      </div>
+      <ul role="list">
+        {advice.map((a) => (
+          <li key={a.key} className={`screen-advice-item ${a.level}`}>
+            <span className="screen-advice-mark" aria-label={a.level === 'warn' ? 'Nên sửa' : a.level === 'ok' ? 'Đạt' : 'Thông tin'} />
+            <div>
+              <div className="screen-advice-head"><strong>{a.title}</strong>{a.size && <code>{a.size}</code>}</div>
+              <p>{a.text}</p>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 // The projector among the screens of this machine: not the laptop's own panel, else the one with the most pixels.
 async function findScreen(): Promise<Found> {
   const own = { label: '', width: screen.width, height: screen.height, dpr: window.devicePixelRatio || 1, external: false, count: 1 };
@@ -112,7 +212,7 @@ async function findScreen(): Promise<Found> {
   }
 }
 
-export function ScreenSetting() {
+export function ScreenSetting({ background }: { background: string }) {
   const [stored, setStored] = useState<number | null>(null);
   const [w, setW] = useState('');
   const [h, setH] = useState('');
@@ -122,6 +222,13 @@ export function ScreenSetting() {
   const [missing, setMissing] = useState(false);
   const [wall, setWallState] = useState<Wall | null>(null);
   const [finding, setFinding] = useState(false);
+  const [media, setMedia] = useState<Media | null>(null);
+  useEffect(() => {
+    let live = true;
+    setMedia(null);
+    void probeBackground(background).then((m) => { if (live) setMedia(m); });
+    return () => { live = false; };
+  }, [background]);
   // The run's black page lives outside React, so it is tracked here and always taken down: when the run ends, when it
   // is cancelled (Esc, or a click on it), and when this section goes away (a reload of the page part, leaving the tab).
   const live = useRef<{ host: HTMLElement; found: Found; cancel: () => void } | null>(null);
@@ -222,8 +329,11 @@ export function ScreenSetting() {
     const { host, found } = cur;
     const onTarget = Boolean(document.fullscreenElement === host);
     takeDown();
-    // the signal the projector gets, in device pixels: the found screen's, or this window's when it was measured in place
-    const signal = onTarget || !found.target ? Math.round(found.info.width * found.info.dpr) : Math.round(m.vw * m.dpr);
+    // The signal the projector gets, in device pixels: fullscreen on it, the run's own surface (exact); otherwise the
+    // found screen's size × its scale, snapped to the standard size a fractional scale rounds away from.
+    const px = onTarget ? { width: m.pxW, height: m.pxH }
+      : (({ width, height }) => ({ width, height }))(exactResolution(found.info.width * found.info.dpr, found.info.height * found.info.dpr));
+    const signal = px.width;
     const valid = m.overlay !== null;
     let quality: ScreenReport['quality'] = null, overlay: number | null = null;
     if (valid) {
@@ -239,7 +349,8 @@ export function ScreenSetting() {
       setOverlayWidth(overlay);
     }
     const next: ScreenReport = {
-      at: Date.now(), screen: { ...found.info, onTarget }, hz: m.hz, frameMs: m.frameMs, slow: m.slow, valid, quality, overlay,
+      at: Date.now(), screen: { ...found.info, onTarget }, px, hz: m.hz, hzErr: m.hzErr, nominal: m.hzNominal,
+      frameMs: m.frameMs, slow: m.slow, valid, quality, overlay,
     };
     saveReport(next);
     setReport(next);
@@ -249,7 +360,14 @@ export function ScreenSetting() {
   const width = Number(w.replace(',', '.')), height = Number(h.replace(',', '.'));
   const valid = width > 0 && height > 0 && width / height >= 1 / 3 && width / height <= 8;
   const s = report?.screen;
-  const devW = s ? Math.round(s.width * s.dpr) : 0, devH = s ? Math.round(s.height * s.dpr) : 0;
+  const sig = report ? signalOf(report) : null;
+  const devW = sig?.width ?? 0, devH = sig?.height ?? 0;
+  const resName = sig ? exactResolution(devW, devH).name : '';
+  // what to design, for the screen measured and the shape set above (a wall, a stretched signal)
+  const advice = report && sig ? designAdvice({
+    signal: sig, fit: fitFor(devW, devH, stored, wall), wall: Boolean(wall), background: media, clipFps: CLIP_FPS,
+    refresh: report.valid && report.hz > 0 ? { hz: report.hz, nominal: report.nominal ?? null } : null,
+  }) : null;
 
   return (
     <section className="screen-setting" aria-labelledby="screen-setting-title">
@@ -304,12 +422,14 @@ export function ScreenSetting() {
           {finding && <p className="muted">Nếu trình duyệt hỏi quyền quản lý cửa sổ, hãy bấm Cho phép để tìm đúng màn chiếu.</p>}
           {report && s && <dl className="screen-report" aria-label="Kết quả đo màn hình gần nhất">
             <dt>Màn hình chiếu</dt>
-            <dd><strong>{devW} × {devH}</strong>{` · ${ratio(devW / devH)}`}{s.label ? ` · ${s.label}` : ''}{s.count > 1 ? ` · ${s.external ? 'màn ngoài' : 'màn lớn nhất'} trong ${s.count} màn` : ''}</dd>
-            <dt>Tần số quét</dt><dd>{report.valid ? `khoảng ${report.hz} Hz` : '—'}</dd>
+            <dd><strong>{devW} × {devH}</strong>{resName ? ` · ${resName}` : ''}{` · ${ratio(devW / devH)}`}{s.label ? ` · ${s.label}` : ''}{s.count > 1 ? ` · ${s.external ? 'màn ngoài' : 'màn lớn nhất'} trong ${s.count} màn` : ''}</dd>
+            <dt>Tần số quét</dt><dd>{!report.valid ? '—' : report.hzErr === undefined ? `khoảng ${report.hz} Hz (đo lại để có số chính xác)`
+              : <><strong>{hzText(report.hz)} Hz</strong> ±{hzText(Math.max(0.01, report.hzErr * 2))}{report.nominal ? ` · chuẩn ${hzText(report.nominal, 3)} Hz` : ' · không phải tần số chuẩn'}</>}</dd>
             <dt>Hiệu năng</dt><dd>{!report.valid ? 'Không đo được' : report.overlay === 2560 ? 'Tốt' : report.overlay === 1920 ? 'Khá' : 'Yếu'}{report.valid ? ` · ${report.frameMs} ms/khung · ${report.slow}% khung chậm` : ''}</dd>
             <dt>Đã tự chỉnh</dt>
             <dd>{report.valid ? `Video hiệu ứng ${report.quality === '2k' ? '2K' : '1080p'} · thẻ và tên ${Math.min(report.overlay ?? 1920, report.quality === '2k' ? 2560 : 1920, Math.max(1280, devW))} px` : 'Chưa đổi cài đặt'}</dd>
           </dl>}
+          {advice && <AdviceList advice={advice} />}
           {report && !report.valid && <p className="screen-setting-notice warn">Trang đo bị ẩn hoặc máy vẽ quá chậm trong lúc đo. Hãy để màn đo hiện rồi đo lại.</p>}
           {report?.valid && s && !s.onTarget && s.count > 1 && <p className="screen-setting-notice warn">Không mở được toàn màn hình trên màn chiếu. Hãy kéo cửa sổ sang màn chiếu rồi đo lại.</p>}
           {report?.valid && missing && <p className="screen-setting-notice warn">

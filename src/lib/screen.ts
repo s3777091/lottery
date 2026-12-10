@@ -84,14 +84,16 @@ export type ScreenFit = {
   side: number;
 };
 
-export function fitScreen(vw: number, vh: number): ScreenFit {
-  const stored = screenAspect();
+export const fitScreen = (vw: number, vh: number): ScreenFit => fitFor(vw, vh, screenAspect(), storedWall());
+
+/** fitScreen for any window size and setting: Admin lays out the projector it measured without being on it. */
+export function fitFor(vw: number, vh: number, stored: number | null, wall: Wall | null): ScreenFit {
   const aspect = stored ?? vw / vh;
   const width = vh * aspect, height = vh;
   const scaleX = vw / width;
   const corrected = Math.abs(scaleX - 1) > 0.002;
   const box = corrected ? width : vw;
-  const side = box * wallSide(storedWall());
+  const side = box * wallSide(wall);
   const stageW = Math.min(box - 2 * side, (height * 16) / 9);
   return { width: box, height, scaleX: corrected ? scaleX : 1, stageW, stageH: (stageW * 9) / 16, aspect, corrected, side };
 }
@@ -148,7 +150,10 @@ export type ScreenReport = {
   at: number;
   /** the screen the run was shown on: CSS size and pixel ratio; external: not the laptop's own panel */
   screen: { label: string; width: number; height: number; dpr: number; external: boolean; count: number; onTarget: boolean };
-  hz: number; frameMs: number; slow: number; valid: boolean;
+  /** refresh rate to a few thousandths of a hertz, its standard error, and the standard rate it is (59.94, 60…) */
+  hz: number; hzErr?: number; nominal?: number | null; frameMs: number; slow: number; valid: boolean;
+  /** the signal in device pixels, exact: the fullscreen run's own surface, or the screen's size × its scale */
+  px?: { width: number; height: number };
   /** what was applied: the clip encoding and the overlay width (null: nothing was changed) */
   quality: '2k' | '1080p' | null; overlay: number | null;
 };

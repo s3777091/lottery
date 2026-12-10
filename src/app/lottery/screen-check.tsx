@@ -13,6 +13,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { OVERLAY_KEY, SCREEN_KEY, WALL_KEY, fitScreen, screenAspect, setOverlayWidth, setScreenAspect, storedOverlayWidth, type ScreenFit } from '@/lib/screen';
 import { machineQuality } from '@/lib/quality';
+import { exactResolution, hzText, refreshRate } from '@/lib/display-advice';
 import styles from './screen-check.module.css';
 
 type Info = { fit: ScreenFit; vw: number; vh: number; dpr: number; stored: boolean };
@@ -29,12 +30,14 @@ const ratio = (a: number) => {
 
 export type Measure = {
   vw: number; vh: number; dpr: number; screenW: number; screenH: number; fullscreen: boolean;
-  hz: number; frameMs: number; slow: number; workMs: number; canvasW: number;
+  /** refresh rate from the frame timestamps (lib/display-advice.ts): exact to a few thousandths of a hertz */
+  hz: number; hzErr: number; hzNominal: number | null; frameMs: number; slow: number; workMs: number; canvasW: number;
+  /** the run's surface in device pixels, as the GPU draws it (fullscreen: the whole signal) */
+  pxW: number; pxH: number;
   /** null: the run cannot be trusted (the page was hidden, or frames came far too slowly), nothing is changed */
   overlay: number | null;
 };
 type Mode = 'pattern' | 'measure' | 'result';
-const RATES = [30, 50, 60, 75, 90, 100, 120, 144, 165, 240];
 
 export function ScreenCheck() {
   const [open, setOpen] = useState(false);
@@ -147,6 +150,13 @@ export function BallRun({ fit, onDone }: { fit: ScreenFit; onDone: (m: Measure) 
   useEffect(() => {
     const canvas = ref.current!, ctx = canvas.getContext('2d')!;
     const rect = canvas.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+    // The exact device pixels under the canvas: no rounding of a fractional scale (125%, 175%) or a page zoom.
+    let pxW = Math.round(rect.width * dpr), pxH = Math.round(rect.height * dpr);
+    const box = new ResizeObserver(([e]) => {
+      const d = e.devicePixelContentBoxSize?.[0];
+      if (d) { pxW = d.inlineSize; pxH = d.blockSize; }
+    });
+    try { box.observe(canvas, { box: 'device-pixel-content-box' }); } catch { /* a browser without it keeps the estimate */ }
     // the same size the show's overlay would use at most (2560), in the layout box's own shape
     const W = fit.width, H = fit.height;
     canvas.width = Math.max(1, Math.round(Math.min(2560, rect.width * dpr)));
@@ -174,7 +184,7 @@ export function BallRun({ fit, onDone }: { fit: ScreenFit; onDone: (m: Measure) 
     type P = { x: number; y: number; vx: number; vy: number; life: number; s: number };
     const ps: P[] = [];
     const hits: number[] = [];
-    const iv: number[] = [], work: number[] = [];
+    const iv: number[] = [], work: number[] = [], stamps: number[] = [];
     let t0 = 0, last = 0, frame = 0, hitFlash = -1, hidden = document.hidden;
     const onHide = () => { if (document.hidden) hidden = true; };
     document.addEventListener('visibilitychange', onHide);
@@ -184,7 +194,8 @@ export function BallRun({ fit, onDone }: { fit: ScreenFit; onDone: (m: Measure) 
     const end = (m: Measure) => { if (!ended) { ended = true; cancelAnimationFrame(frame); window.clearTimeout(watchdog); done.current(m); } };
     const failed = (): Measure => ({
       vw: window.innerWidth, vh: window.innerHeight, dpr, screenW: screen.width, screenH: screen.height,
-      fullscreen: Boolean(document.fullscreenElement), hz: 0, frameMs: 0, slow: 0, workMs: 0, canvasW: canvas.width, overlay: null,
+      fullscreen: Boolean(document.fullscreenElement), hz: 0, hzErr: 0, hzNominal: null, frameMs: 0, slow: 0, workMs: 0,
+      canvasW: canvas.width, pxW, pxH, overlay: null,
     });
     const watchdog = window.setTimeout(() => end(failed()), (INTRO + LEGS * LEG) * 1000 + 6000);
     const safe = (now: number) => { try { draw(now); } catch { end(failed()); } };
@@ -193,6 +204,7 @@ export function BallRun({ fit, onDone }: { fit: ScreenFit; onDone: (m: Measure) 
       if (!t0) t0 = last = now;
       const t = (now - t0) / 1000, dt = Math.min(0.05, (now - last) / 1000);
       if (last !== now && t > INTRO) iv.push(now - last);
+      if (t > INTRO) stamps.push(now);
       last = now;
       const run = Math.max(0, t - INTRO), leg = Math.min(LEGS - 1, Math.floor(run / LEG)), p = Math.min(1, (run - leg * LEG) / LEG);
       const corner = corners[leg >> 1], out = leg % 2 === 0;
@@ -231,22 +243,26 @@ export function BallRun({ fit, onDone }: { fit: ScreenFit; onDone: (m: Measure) 
       if (run < LEGS * LEG + 0.15) { frame = requestAnimationFrame(safe); return; }
       // ---- the numbers ----
       const sorted = [...iv].sort((a, b) => a - b), median = sorted[sorted.length >> 1] || 16.7;
-      const hz = RATES.reduce((best, r) => Math.abs(1000 / r - median) < Math.abs(1000 / best - median) ? r : best, 60);
+      const rate = refreshRate(stamps);
       const slow = iv.filter((v) => v > median * 1.6).length / Math.max(1, iv.length);
       const ws = [...work].sort((a, b) => a - b), workMs = ws[Math.floor(ws.length * 0.95)] || 0;
       // A run the page did not show smoothly (hidden, in the background, or under 25 frames a second) says nothing
       // about the show: it changes nothing (40 ms still lets a 30 Hz signal through). Otherwise: sharp when the machine
       // keeps its frames at the screen's own rate, smaller when it drops them.
-      const valid = !hidden && iv.length >= 30 && median <= 40;
+      const valid = !hidden && iv.length >= 30 && median <= 40 && rate !== null;
       const overlay = !valid ? null : slow <= 0.05 && workMs < 8 ? 2560 : slow <= 0.15 ? 1920 : 1280;
       end({
         vw: window.innerWidth, vh: window.innerHeight, dpr, screenW: screen.width, screenH: screen.height,
-        fullscreen: Boolean(document.fullscreenElement), hz, frameMs: Math.round(median * 10) / 10,
-        slow: Math.round(slow * 1000) / 10, workMs: Math.round(workMs * 10) / 10, canvasW: canvas.width, overlay,
+        fullscreen: Boolean(document.fullscreenElement), hz: rate?.hz ?? 0, hzErr: rate?.err ?? 0, hzNominal: rate?.nominal ?? null,
+        frameMs: Math.round(median * 100) / 100, slow: Math.round(slow * 1000) / 10, workMs: Math.round(workMs * 10) / 10,
+        canvasW: canvas.width, pxW, pxH, overlay,
       });
     };
     frame = requestAnimationFrame(safe);
-    return () => { ended = true; cancelAnimationFrame(frame); window.clearTimeout(watchdog); document.removeEventListener('visibilitychange', onHide); };
+    return () => {
+      ended = true; cancelAnimationFrame(frame); window.clearTimeout(watchdog); box.disconnect();
+      document.removeEventListener('visibilitychange', onHide);
+    };
   }, [fit]);
   return <>
     <Corners fit={fit} />
@@ -261,16 +277,17 @@ function MeasureResult({ m, fit, stored, onNudge, onReset, onAgain, onClose }: {
   onNudge: (step: number) => void; onReset: () => void; onAgain: () => void; onClose: () => void;
 }) {
   const quality = machineQuality() || '2k';
-  const devW = Math.round(m.vw * m.dpr), devH = Math.round(m.vh * m.dpr);
+  // the window, not the run's canvas: on a corrected wall the show (and the canvas in it) is squeezed
+  const { width: devW, height: devH, name } = exactResolution(m.vw * m.dpr, m.vh * m.dpr);
   const sharp = Math.min(storedOverlayWidth() ?? 2560, quality === '2k' ? 2560 : 1920, Math.round(fit.stageW * m.dpr));
   const machine = m.overlay === null ? 'không đo được' : m.overlay === 2560 ? 'Tốt' : m.overlay === 1920 ? 'Khá' : 'Yếu';
   return <div className={`${styles.panel} ${styles.result}`}>
     <strong>Kết quả đo màn hình</strong>
     <dl>
-      <dt>Tín hiệu máy xuất ra</dt><dd>{devW}×{devH} điểm ảnh · {ratio(devW / devH)}</dd>
+      <dt>Tín hiệu máy xuất ra</dt><dd>{devW}×{devH} điểm ảnh{name ? ` · ${name}` : ''} · {ratio(devW / devH)}</dd>
       <dt>Màn hình hệ điều hành báo</dt><dd>{m.screenW}×{m.screenH} · DPR {m.dpr}</dd>
       <dt>Toàn màn hình</dt><dd>{m.fullscreen ? 'có' : 'không (nhấn F rồi đo lại)'}</dd>
-      <dt>Tần số quét</dt><dd>{m.overlay === null ? '—' : `khoảng ${m.hz} Hz`}</dd>
+      <dt>Tần số quét</dt><dd>{m.overlay === null ? '—' : `${hzText(m.hz)} Hz ±${hzText(Math.max(0.01, m.hzErr * 2))}${m.hzNominal ? ` (chuẩn ${hzText(m.hzNominal, 3)} Hz)` : ''}`}</dd>
       <dt>Tốc độ vẽ của máy</dt><dd>{machine} · {m.frameMs} ms/khung · {m.slow}% khung chậm</dd>
       <dt>Thẻ và tên vẽ ở</dt><dd>{sharp} px {sharp >= 2560 ? '(nét nhất)' : ''}</dd>
       <dt>Tỷ lệ đang dùng</dt><dd>{ratio(fit.aspect)} · {stored ? 'đã chỉnh' : 'theo tín hiệu'}{fit.corrected ? ` · bù ×${fit.scaleX.toFixed(3)}` : ''}</dd>

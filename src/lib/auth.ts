@@ -10,6 +10,12 @@ export const USER_EMAIL_HEADER = 'x-lottery-user-email';
 export type AuthUser = { id: string; email: string };
 export type Session = { accessToken: string; refreshToken: string; expiresIn: number; user: AuthUser };
 
+// Local mode (LOTTERY_LOCAL=1 in .env.local, for a copy run on one's own machine; Admin › Cài đặt local explains it):
+// no login at all and nothing in the cloud — every request acts as this one local user, and the show is kept in
+// data/state.json even when DATABASE_URL is set.
+export const localMode = () => /^(1|true|yes|on)$/i.test((process.env.LOTTERY_LOCAL || '').trim());
+export const LOCAL_USER: AuthUser = { id: 'local', email: 'local' };
+
 const url = () => process.env.SUPABASE_URL?.replace(/\/+$/, '');
 const key = () => process.env.SUPABASE_ANON_KEY;
 export const authConfigured = () => Boolean(url() && key());

@@ -1,17 +1,17 @@
 import 'server-only';
 import { Pool, type QueryResultRow } from 'pg';
-import type { AuthUser } from './auth';
+import { localMode, type AuthUser } from './auth';
 
 // The separate `lottery` database (see docs/supabase.md). With DATABASE_URL set it holds the show itself
 // (app_state, datasets), the admins who signed in and the audit log. Without it the show is kept in
-// data/state.json and nothing is logged.
+// data/state.json and nothing is logged; local mode (LOTTERY_LOCAL=1) always does that.
 let pool: Pool | null | undefined;
 function db() {
-  if (pool === undefined) pool = process.env.DATABASE_URL ? new Pool({ connectionString: process.env.DATABASE_URL, max: 5, connectionTimeoutMillis: 3000, query_timeout: 10000 }) : null;
+  if (pool === undefined) pool = dbEnabled() ? new Pool({ connectionString: process.env.DATABASE_URL, max: 5, connectionTimeoutMillis: 3000, query_timeout: 10000 }) : null;
   return pool;
 }
 
-export const dbEnabled = () => Boolean(process.env.DATABASE_URL);
+export function dbEnabled() { return Boolean(process.env.DATABASE_URL) && !localMode(); }
 
 export function query<R extends QueryResultRow>(sql: string, params: unknown[] = []) {
   return db()!.query<R>(sql, params);

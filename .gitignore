@@ -14,3 +14,4 @@ public/videos/*.mp4
 
 # Raw AI video takes (tools/ai-folk-films.cjs)
 tools/folk-takes/
+.update-backup/

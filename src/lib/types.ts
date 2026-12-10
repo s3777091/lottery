@@ -78,7 +78,7 @@ export interface Settings {
   cardPlan?: CardPlanEntry[];
   /** Uploaded background of the idle screen (a file name from /api/backgrounds); empty plays the built-in one. */
   idleBackground?: string;
-  /** How dark the veil over the idle background is, 0 (none, default) to 1 (the full designed veil). */
+  /** How dark the veil over the idle background is, 0 (none) to 1 (the full designed veil, default). */
   idleDim?: number;
   /** Show the small "CHẾ ĐỘ THỬ" badge on the projector while the test list is active (default on). */
   showModeBadge?: boolean;
@@ -133,6 +133,8 @@ export interface State extends Dataset {
   settings: Settings;
   command: Command | null;
   lists: Record<ListMode, ListSummary>;
+  /** Local mode (LOTTERY_LOCAL=1): the test list is the only one; the real list does not exist here. */
+  localOnly?: boolean;
 }
 
 /** Lightweight view for the projector page. */

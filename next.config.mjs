@@ -1,4 +1,20 @@
+import { execSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { PHASE_DEVELOPMENT_SERVER } from 'next/constants.js';
+
+// The app's version is its last commit: "sha|ISO date|subject". A copy downloaded from GitHub has no .git, but
+// git fills version.txt in when it builds the zip (export-subst in .gitattributes); a clone asks git itself.
+function appVersion() {
+  try {
+    const text = readFileSync('version.txt', 'utf8').trim();
+    if (text && !text.includes('$Format')) return text;
+  } catch { /* no file */ }
+  try {
+    return execSync('git log -1 --format=%H|%cI|%s', { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  } catch {
+    return '';
+  }
+}
 
 // Every URL under these folders is versioned: /videos and /effects carry ?v=ASSET_V (lottery page),
 // and /brand and /fonts files get a new file name when their art changes. Production can therefore
@@ -40,6 +56,7 @@ export default function config(phase) {
   return {
     reactStrictMode: false,
     poweredByHeader: false,
+    env: { LOTTERY_VERSION: appVersion() },
     // The proxy buffers every request body, and silently cuts one past this size: room for a video background.
     experimental: { proxyClientMaxBodySize: '81mb' },
     async redirects() {

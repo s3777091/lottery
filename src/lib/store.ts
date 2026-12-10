@@ -6,11 +6,14 @@ import type { Command, Dataset, DrawPlan, EffectId, ListMode, Person, Replacemen
 import { CARD_DRAW_EFFECTS, GROUP_DRAW_EFFECTS, LIST_MODES, TIERS, isVideoQuality, plannedCard, plannedEffect, plannedWinnerCount, usesFolkPrint } from './types';
 import { eligiblePeople, reelNames, selectReplacement, selectWinner } from './eligibility';
 import { query, transaction, dbEnabled } from './db';
+import { localMode } from './auth';
 
 // Where the show lives:
 // - DATABASE_URL set (the VM): tables app_state + datasets in the separate `lottery` database (db/schema.sql).
 // - otherwise (local dev): data/state.json.
 // Either way the whole show is one document: shared settings + projector command + one Dataset per list.
+// Local mode (LOTTERY_LOCAL=1) has the test list only: the real list belongs to the organiser's own (cloud) show.
+// Whatever real list a data file may hold is never read out, never drawn from and never changed (readDoc/writeDoc).
 
 type Doc = {
   version: number;
@@ -94,7 +97,22 @@ function readFileDoc(): Record<string, unknown> | null {
 let cache: Doc | null = null;
 let cacheKey = '';
 
+// Local mode: the test list only (see the top of this file).
 async function readDoc(): Promise<Doc> {
+  const doc = await readStored();
+  return localMode() ? { ...doc, mode: 'test', lists: { test: doc.lists.test, real: emptyDataset() } } : doc;
+}
+
+async function writeDoc(doc: Doc, changed: ListMode[]) {
+  if (localMode()) {
+    // the stored real list and choice of list stay exactly as they were
+    const stored = await readStored();
+    return writeStored({ ...doc, mode: stored.mode, lists: { test: doc.lists.test, real: stored.lists.real } }, changed.filter((m) => m === 'test'));
+  }
+  return writeStored(doc, changed);
+}
+
+async function readStored(): Promise<Doc> {
   if (!dbEnabled()) {
     const key = String(fs.statSync(FILE, { throwIfNoEntry: false })?.mtimeMs ?? 0);
     if (cache && cacheKey === key) return cache;
@@ -200,7 +218,7 @@ async function writeDataset(q: Q, mode: ListMode, d: Dataset, prev: Dataset | un
   }
 }
 
-async function writeDoc(doc: Doc, changed: ListMode[]) {
+async function writeStored(doc: Doc, changed: ListMode[]) {
   if (!dbEnabled()) {
     fs.mkdirSync(DIR, { recursive: true });
     const tmp = FILE + '.tmp';
@@ -242,6 +260,7 @@ function toState(doc: Doc): State {
     version: doc.version, mode: doc.mode, settings: doc.settings, command: doc.command,
     ...doc.lists[doc.mode],
     lists: { test: summary(doc.lists.test), real: summary(doc.lists.real) },
+    ...(localMode() ? { localOnly: true } : {}),
   };
 }
 

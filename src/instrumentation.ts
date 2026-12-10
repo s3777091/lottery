@@ -3,6 +3,7 @@
 // waiting for the first signed-in request. A database problem is logged and never blocks start-up.
 export async function register() {
   if (process.env.NEXT_RUNTIME !== 'nodejs' || !process.env.DATABASE_URL) return;
+  if (/^(1|true|yes|on)$/i.test((process.env.LOTTERY_LOCAL || '').trim())) return; // local mode keeps data/state.json
   try {
     const { load } = await import('./lib/store');
     const s = await load();

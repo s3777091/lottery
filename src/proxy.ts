@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import {
   ACCESS_COOKIE, REFRESH_COOKIE, REFRESH_MAX_AGE, USER_EMAIL_HEADER, USER_ID_HEADER,
-  authConfigured, cookieOptions, emailAllowed, getUser, refresh, type AuthUser, type Session,
+  LOCAL_USER, authConfigured, cookieOptions, emailAllowed, getUser, localMode, refresh, type AuthUser, type Session,
 } from '@/lib/auth';
 
 const PUBLIC_PATHS = new Set(['/login', '/api/auth/login']);
@@ -39,6 +39,13 @@ export async function proxy(req: NextRequest) {
     if (Number(req.headers.get('content-length') || 0) > (UPLOAD_PATHS[req.nextUrl.pathname] ?? MAX_BODY_BYTES)) {
       return NextResponse.json({ error: 'Dữ liệu gửi lên quá lớn.' }, { status: 413 });
     }
+  }
+  // Local mode: no login; the login page has nothing to do and leads to Admin.
+  if (localMode()) {
+    if (path === '/login') return NextResponse.redirect(new URL('/admin', req.url));
+    headers.set(USER_ID_HEADER, LOCAL_USER.id);
+    headers.set(USER_EMAIL_HEADER, LOCAL_USER.email);
+    return NextResponse.next({ request: { headers } });
   }
   if (PUBLIC_PATHS.has(path)) return NextResponse.next({ request: { headers } });
 

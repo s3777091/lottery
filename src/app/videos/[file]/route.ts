@@ -1,10 +1,10 @@
 import { createReadStream, promises as fs } from 'node:fs';
 import path from 'node:path';
 import { Readable } from 'node:stream';
+import { mediaDir } from '@/lib/media';
 
-// The clips are ~1 GB, so they live outside the repo. Point MEDIA_DIR at the folder holding the
-// effect*.mp4 files; small assets (posters) still ship from public/videos and are served before this route.
-const MEDIA_DIR = process.env.MEDIA_DIR || 'D:\\jetsona\\storage\\Permission\\Data';
+// The clips are ~1 GB, so they live outside the repo (lib/media.ts, MEDIA_DIR); small assets (posters) still
+// ship from public/videos and are served before this route.
 
 const TYPES: Record<string, string> = { '.mp4': 'video/mp4', '.webm': 'video/webm', '.jpg': 'image/jpeg', '.png': 'image/png' };
 
@@ -14,7 +14,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ file
   const type = TYPES[path.extname(name).toLowerCase()];
   if (!type || name !== decodeURIComponent(file)) return new Response('Not found', { status: 404 });
 
-  const full = path.join(/*turbopackIgnore: true*/ MEDIA_DIR, name);
+  const full = path.join(/*turbopackIgnore: true*/ mediaDir(), name);
   let size: number;
   try {
     size = (await fs.stat(full)).size;
