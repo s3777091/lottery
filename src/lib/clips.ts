@@ -7,7 +7,7 @@ import { BRAND_CACHE, BRAND_MEDIA } from './brand';
 
 // Part of every /videos and /effects URL, which production serves as immutable: bump it whenever a clip,
 // idle loop, poster or tracking file is re-rendered, or projectors keep playing the cached copy.
-export const ASSET_V = '15';
+export const ASSET_V = '16';
 
 const CACHE = 'lottery-clips';
 
