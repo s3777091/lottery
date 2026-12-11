@@ -73,41 +73,38 @@ const Tip = ({ children, warn }: { children: ReactNode; warn?: boolean }) => (
 const K = ({ children }: { children: ReactNode }) => <kbd className="lg-kbd">{children}</kbd>;
 const P = ({ children }: { children: ReactNode }) => <code className="lg-path">{children}</code>;
 
-function Clips({ info, quality }: { info: Info | null; quality: VideoQuality }) {
-  const files = info?.clips.find((c) => c.quality === quality)?.files ?? [];
-  const have = files.filter((f) => f.size !== null);
-  const total = have.reduce((a, f) => a + (f.size ?? 0), 0);
-  const [busy, setBusy] = useState(false);
-  // one download after another: the browser asks once to allow several downloads from this site
-  const downloadAll = async () => {
-    setBusy(true);
-    for (const f of have) {
-      const a = document.createElement('a');
-      a.href = clipUrl(f.name); a.download = f.name;
-      document.body.appendChild(a); a.click(); a.remove();
-      await new Promise((r) => window.setTimeout(r, 700));
-    }
-    setBusy(false);
-  };
-  const label = quality === '2k' ? '2K' : '1080p';
+/** Every effect clip, both qualities, in one .zip (api/local/clips): a single download, nothing for the browser to
+ *  hold back, and the machine then plays whichever quality it is set to. Single files stay listed underneath. */
+function Clips({ info }: { info: Info | null }) {
+  const groups = (info?.clips ?? []).map((c) => ({ quality: c.quality, files: c.files.filter((f) => f.size !== null) }))
+    .filter((g) => g.files.length).sort((a, b) => (a.quality === '1080p' ? -1 : b.quality === '1080p' ? 1 : 0));
+  const count = groups.reduce((a, g) => a + g.files.length, 0);
+  const total = groups.reduce((a, g) => a + g.files.reduce((b, f) => b + (f.size ?? 0), 0), 0);
+  const all = info?.clips.reduce((a, c) => a + c.files.length, 0) || 24;
+  const label = (q: VideoQuality) => (q === '2k' ? '2K' : '1080p');
   return (
-    <div className={quality === '1080p' ? 'lg-pack recommended' : 'lg-pack'}>
+    <div className="lg-pack recommended">
       <div className="lg-pack-head">
         <div>
-          <strong>Video {label}</strong>
-          {quality === '1080p' && <span className="lg-badge">Nên dùng</span>}
-          <p>{!info ? 'Đang kiểm tra…' : have.length ? `${have.length} tệp · khoảng ${MB(total)}` : 'Máy chủ này chưa có bản này'}</p>
+          <strong>Toàn bộ video hiệu ứng</strong>
+          <p>{!info ? 'Đang kiểm tra…' : count
+            ? `${count} video (${groups.map((g) => label(g.quality)).join(' + ')}) trong 1 file .zip · khoảng ${MB(total)}`
+            : 'Máy chủ này chưa có video'}</p>
         </div>
-        <button type="button" className={quality === '1080p' ? 'btn gold small' : 'btn ghost small'} disabled={!have.length || busy} onClick={() => void downloadAll()}>
-          <DownloadIcon aria-hidden="true" /> {busy ? 'Đang tải…' : `Tải cả ${have.length || 12} tệp`}
-        </button>
+        {count
+          ? <a className="btn gold small" href="/api/local/clips" download="lottery-media.zip">
+            <DownloadIcon aria-hidden="true" /> Tải cả {count} video (.zip)
+          </a>
+          : <button type="button" className="btn gold small" disabled><DownloadIcon aria-hidden="true" /> Tải cả {all} video (.zip)</button>}
       </div>
-      {have.length > 0 && (
+      {count > 0 && (
         <details className="lg-pack-files">
           <summary>Xem từng tệp <ChevronDownIcon aria-hidden="true" /></summary>
-          <ul role="list">
-            {have.map((f) => <li key={f.name}><a href={clipUrl(f.name)} download={f.name}>{f.name}</a><span>{MB(f.size!)}</span></li>)}
-          </ul>
+          {groups.map((g) => (
+            <ul key={g.quality} role="list" aria-label={`Video ${label(g.quality)}`}>
+              {g.files.map((f) => <li key={f.name}><a href={clipUrl(f.name)} download={f.name}>{f.name}</a><span>{MB(f.size!)}</span></li>)}
+            </ul>
+          ))}
         </details>
       )}
     </div>
@@ -174,16 +171,15 @@ function steps(os: Os, info: Info | null, port: string, setPort: (p: string) => 
     {
       id: 'media', title: 'Tải video hiệu ứng', hint: `Đặt vào ${media}`, time: '5 phút',
       body: <>
-        <p>Bản 1080p là đủ. Trình duyệt hỏi tải nhiều tệp thì bấm <b>Cho phép</b>.</p>
-        <div className="lg-packs">
-          <Clips info={info} quality="1080p" />
-          <Clips info={info} quality="2k" />
+        <p>Một file <b>.zip</b> chứa đủ video bản 1080p và 2K: máy đặt chất lượng nào cũng có sẵn.</p>
+        <div className="lg-packs one">
+          <Clips info={info} />
         </div>
         {info && !info.clips.some((c) => c.files.some((f) => f.size !== null)) && <Tip warn>Máy chủ này không có video: mở trang này trên bản cloud để tải.</Tip>}
-        <p>Tải xong, chuyển vào thư mục video:</p>
+        <p>Tải xong, giải nén vào thư mục video:</p>
         <Terminal os={os} lines={win
-          ? [{ cmd: 'New-Item -ItemType Directory -Force C:\\lottery-media' }, { cmd: 'Move-Item "$env:USERPROFILE\\Downloads\\effect*.mp4" C:\\lottery-media -Force' }]
-          : [{ cmd: 'mkdir -p ~/lottery-media' }, { cmd: 'mv ~/Downloads/effect*.mp4 ~/lottery-media/' }]} />
+          ? [{ cmd: 'Get-ChildItem "$env:USERPROFILE\\Downloads\\lottery-media*.zip" | ForEach-Object { Expand-Archive $_.FullName -DestinationPath C:\\lottery-media -Force }' }]
+          : [{ cmd: 'for f in ~/Downloads/lottery-media*.zip; do unzip -oq "$f" -d ~/lottery-media; done' }]} />
       </>,
     },
     {

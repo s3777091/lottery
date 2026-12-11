@@ -70,7 +70,9 @@ export default function config(phase) {
       return [
         { source: '/:path*', headers: SECURITY_HEADERS },
         ...['brand', 'fonts'].map((dir) => ({ source: `/${dir}/:path*`, headers: [{ key: 'Cache-Control', value: IMMUTABLE }] })),
-        ...['videos', 'effects', 'backgrounds'].map((dir) => ({ source: `/${dir}/:path*`, headers: [{ key: 'Cache-Control', value: IMMUTABLE_PRIVATE }] })),
+        ...['effects', 'backgrounds'].map((dir) => ({ source: `/${dir}/:path*`, headers: [{ key: 'Cache-Control', value: IMMUTABLE_PRIVATE }] })),
+        // /videos: the posters here; the clips' route sets its own, since a stand-in of the other quality is not kept
+        { source: '/videos/:file(.*\\.(?:jpg|png))', headers: [{ key: 'Cache-Control', value: IMMUTABLE_PRIVATE }] },
       ];
     },
   };

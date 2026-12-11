@@ -746,6 +746,7 @@ input:focus, select:focus { border-color: var(--gold); }
 .lg-term-out { grid-column: 2 / 4; color: #7d8299; font: 12px/1.5 ui-monospace, Consolas, monospace; }
 
 .lg-packs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 12px 0; }
+.lg-packs.one { grid-template-columns: minmax(0, 1fr); }
 .lg-pack { padding: 14px; border-radius: 12px; background: var(--lg-bg); border: 1px solid var(--lg-line); }
 .lg-pack.recommended { border-color: #f6c96a4d; background: linear-gradient(160deg, #2a2216, #11131d 70%); }
 .lg-pack-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; flex-wrap: wrap; }

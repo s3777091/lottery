@@ -4,7 +4,8 @@ Admin › **Cài đặt local** có hướng dẫn từng bước cho máy mới
 
 1. Cài Node.js 22 LTS trở lên.
 2. Tải mã nguồn: <https://github.com/s3777091/lottery/archive/refs/heads/main.zip>, giải nén ra `C:\` để có thư mục `C:\lottery-main`.
-3. Đặt video hiệu ứng (`effect*-1080p*.mp4`) vào thư mục `C:\lottery-media`.
+3. Tải video hiệu ứng (Admin › Cài đặt local, bước 4: một file `lottery-media.zip`, đủ 24 video bản 1080p và 2K) và giải nén vào `C:\lottery-media`.
+   Thiếu một bản chất lượng cũng không sao: máy cần bản 2K mà chỉ có 1080p (hoặc ngược lại) sẽ phát bản đang có.
 4. Tạo `.env.local` trong thư mục mã nguồn:
 
    ```
